@@ -1,0 +1,77 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-01-01 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "defaults_section",
+  "defaults",
+  "custody_settings_help"
+ ],
+ "fields": [
+  {
+   "fieldname": "defaults_section",
+   "fieldtype": "Section Break",
+   "label": "Company Defaults"
+  },
+  {
+   "fieldname": "defaults",
+   "fieldtype": "Table",
+   "label": "Company Defaults",
+   "options": "Custody Setting Default"
+  },
+  {
+   "fieldname": "custody_settings_help",
+   "fieldtype": "HTML",
+   "options": "<div class='text-muted' style='margin-top:10px'>\nConfigure the default accounts used by the Custody module per Company.\n<ul>\n<li><b>Custody Account</b>: Receivable-type asset account (like Employee Advance) holding the outstanding custody on the Balance Sheet.</li>\n<li><b>Employee Payable Account</b>: Payable account credited when the employee funds part of an expense personally.</li>\n<li><b>Payment Account</b>: Cash/Bank account used when issuing or replenishing custody.</li>\n<li><b>Return-to Account</b>: Cash/Bank account used when unused custody cash is returned.</li>\n</ul>\nThese are defaults only - every Custody document can override them. Nothing is hard-coded.\n</div>"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-01-01 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Custody",
+ "name": "Custody Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "Accounts User",
+   "share": 1
+  },
+  {
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "Custody User",
+   "share": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

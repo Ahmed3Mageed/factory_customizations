@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Node / build artifacts
+node_modules/
+*.css.map
+frontend/
+
+# Environment / secrets
+.env
+*.env
+.env.*
+!.env.example
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Frappe / bench artifacts
+*.sql.gz
+*.sqlite3
+sites/

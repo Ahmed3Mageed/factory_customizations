@@ -1,0 +1,4 @@
+# Dependencies for site installation (bench install-app resolves these via pip).
+# Core framework apps (frappe, erpnext) are managed by bench and must be present.
+frappe
+erpnext

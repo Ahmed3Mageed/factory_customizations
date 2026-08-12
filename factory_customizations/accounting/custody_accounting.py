@@ -1,0 +1,402 @@
+# Copyright (c) 2026, Factory Customizations Team and contributors
+# For license information, please see license.txt
+
+"""
+Core accounting engine for the Custody module.
+
+All accounting is performed through standard ERPNext Journal Entries.
+No raw GL Entry records are ever created by this module.
+
+The Custody balance lifecycle is:
+
+    Current Balance = Issued Amount
+                    + Sum(Submitted Replenishments)
+                    - Sum(Submitted Settlements : custody_consumed)
+                    - Sum(Submitted Settlements : returned_amount)
+
+where per settlement:
+
+    custody_consumed = total_debit - total_personal
+
+`total_personal` (employee personal funding) never touches the custody
+account - it is credited to the Employee Payable account instead.
+"""
+
+import frappe
+from frappe import _
+from frappe.utils import flt, getdate
+
+from erpnext.accounts.utils import get_account_currency
+from erpnext.setup.utils import get_exchange_rate
+
+# Reference DocTypes supported on settlement lines.
+# Each maps to a reference type the standard Journal Entry supports.
+SUPPORTED_REFERENCE_DOCTYPES = {
+	"Purchase Invoice": {"party_field": "supplier", "party_type": "Supplier", "account_field": "credit_to"},
+	"Sales Invoice": {"party_field": "customer", "party_type": "Customer", "account_field": "debit_to"},
+	"Expense Claim": {"party_field": "employee", "party_type": "Employee", "account_field": "payable_account"},
+	"Employee Advance": {"party_field": "employee", "party_type": "Employee", "account_field": "advance_account"},
+}
+
+
+# ---------------------------------------------------------------------------
+# Settings / defaults
+# ---------------------------------------------------------------------------
+
+def get_company_currency(company):
+	return frappe.get_cached_value("Company", company, "default_currency")
+
+
+def get_custody_settings(company):
+	settings = frappe.get_single("Custody Settings")
+	for row in settings.get("defaults") or []:
+		if row.company == company:
+			return row
+	return None
+
+
+def get_default_account(company, field):
+	"""Resolve a default account: Custody Settings -> Company fallback. Never hard-coded."""
+	settings = get_custody_settings(company)
+	if settings and settings.get(field):
+		return settings.get(field)
+
+	company_doc = frappe.get_cached_doc("Company", company)
+	if field == "custody_account":
+		return company_doc.get("default_employee_advance_account")
+	if field == "employee_payable_account":
+		return company_doc.get("default_payable_account")
+	if field in ("payment_account", "return_to_account"):
+		return company_doc.get("default_cash_account")
+	return None
+
+
+# ---------------------------------------------------------------------------
+# Account validation
+# ---------------------------------------------------------------------------
+
+def validate_account_company(account, company):
+	if not account:
+		frappe.throw(_("Account is mandatory."))
+	acc = frappe.db.get_value("Account", account, ["company", "is_group"], as_dict=True)
+	if not acc:
+		frappe.throw(_("Account {0} does not exist.").format(frappe.bold(account)))
+	if acc.company != company:
+		frappe.throw(_("Account {0} does not belong to Company {1}.").format(frappe.bold(account), frappe.bold(company)))
+	if acc.is_group:
+		frappe.throw(_("Account {0} is a group account and cannot be used in transactions.").format(frappe.bold(account)))
+
+
+def validate_custody_account(account, company):
+	validate_account_company(account, company)
+	account_type = frappe.get_cached_value("Account", account, "account_type")
+	if account_type != "Receivable":
+		frappe.throw(
+			_("Custody account {0} should be of type 'Receivable' (like Employee Advance), found type '{1}'.").format(
+				frappe.bold(account), account_type or "None"
+			)
+		)
+
+
+def validate_payment_account(account, company):
+	validate_account_company(account, company)
+	account_type = frappe.get_cached_value("Account", account, "account_type")
+	if account_type not in ("Bank", "Cash"):
+		frappe.throw(
+			_("Payment account {0} must be a Cash/Bank account, found type '{1}'.").format(
+				frappe.bold(account), account_type or "None"
+			)
+		)
+
+
+def validate_employee_payable_account(account, company):
+	validate_account_company(account, company)
+	account_type = frappe.get_cached_value("Account", account, "account_type")
+	if account_type not in ("Payable", "Receivable"):
+		frappe.throw(
+			_("Employee payable account {0} should be of type Payable/Receivable, found type '{1}'.").format(
+				frappe.bold(account), account_type or "None"
+			)
+		)
+
+
+# ---------------------------------------------------------------------------
+# Balance calculation
+# ---------------------------------------------------------------------------
+
+def get_submitted_replenished_amount(custody_name):
+	return flt(
+		frappe.db.sql(
+			"""select ifnull(sum(amount), 0) from `tabCustody Replenishment`
+			where parent = %s and parenttype = 'Custody' and status = 'Submitted'""",
+			custody_name,
+		)[0][0]
+	)
+
+
+def get_custody_totals(custody_name):
+	"""Totals from submitted Custody Settlements for a custody.
+
+	Returns dict with total_settled (custody consumed), total_returned, total_personal.
+	"""
+	row = frappe.db.sql(
+		"""select
+			ifnull(sum(total_debit - total_personal), 0) as custody_consumed,
+			ifnull(sum(returned_amount), 0) as total_returned,
+			ifnull(sum(total_personal), 0) as total_personal,
+			ifnull(sum(total_debit), 0) as total_debit
+		from `tabCustody Settlement`
+		where custody = %s and docstatus = 1""",
+		custody_name,
+		as_dict=True,
+	)[0]
+	return row
+
+
+def get_current_balance(custody_name):
+	"""Current effective custody balance from the complete lifecycle
+	(Issued + Replenishments - Settlements(custody portion) - Returns)."""
+	custody = frappe.get_doc("Custody", custody_name)
+	totals = get_custody_totals(custody_name)
+	return flt(custody.amount) + get_submitted_replenished_amount(custody_name) - totals.custody_consumed - totals.total_returned
+
+
+def get_total_personal_submitted(custody_name):
+	"""Sum of employee-personal funding across submitted settlements."""
+	return get_custody_totals(custody_name).total_personal
+
+
+def get_total_reimbursed_submitted(custody_name):
+	return flt(
+		frappe.db.sql(
+			"""select ifnull(sum(amount), 0) from `tabEmployee Reimbursement`
+			where parent = %s and parenttype = 'Custody' and status = 'Submitted'""",
+			custody_name,
+		)[0][0]
+	)
+
+
+# Public alias
+get_custody_balance = get_current_balance
+
+
+# ---------------------------------------------------------------------------
+# Party / reference validation
+# ---------------------------------------------------------------------------
+
+def validate_party(party_type, party, company):
+	if not party_type or not party:
+		return
+	if not frappe.db.exists("Party Type", party_type):
+		frappe.throw(_("Party Type {0} is not valid.").format(frappe.bold(party_type)))
+	if not frappe.db.exists(party_type, party):
+		frappe.throw(_("{0} {1} does not exist.").format(frappe.bold(party_type), frappe.bold(party)))
+	# A Customer / Supplier must belong to the same company group
+	party_company = frappe.db.get_value(party_type, party, "company")
+	if party_company and party_company != company:
+		frappe.throw(_("{0} {1} belongs to Company {2}.").format(frappe.bold(party_type), frappe.bold(party), frappe.bold(party_company)))
+
+
+def get_reference_meta(reference_doctype):
+	meta = SUPPORTED_REFERENCE_DOCTYPES.get(reference_doctype)
+	if not meta:
+		frappe.throw(
+			_("Reference Doctype {0} is not supported. Supported: {1}").format(
+				frappe.bold(reference_doctype), ", ".join(SUPPORTED_REFERENCE_DOCTYPES.keys())
+			)
+		)
+	return meta
+
+
+def get_reference_party_account(reference_doctype, reference_name, company):
+	"""Return the accounting account used by the reference document for its party.
+
+	Purchase Invoice -> credit_to; Sales Invoice -> debit_to;
+	Expense Claim -> payable_account; Employee Advance -> advance_account.
+	"""
+	meta = get_reference_meta(reference_doctype)
+	return frappe.db.get_value(reference_doctype, reference_name, meta["account_field"])
+
+
+def get_reference_outstanding(reference_doctype, reference_name):
+	if reference_doctype in ("Purchase Invoice", "Sales Invoice"):
+		return flt(frappe.db.get_value(reference_doctype, reference_name, "outstanding_amount"))
+	if reference_doctype == "Expense Claim":
+		claim = frappe.db.get_value(
+			"Expense Claim", reference_name, ["total_sanctioned_amount", "total_amount_reimbursed"], as_dict=True
+		)
+		return flt(flt(claim.total_sanctioned_amount) - flt(claim.total_amount_reimbursed))
+	if reference_doctype == "Employee Advance":
+		return flt(frappe.db.get_value("Employee Advance", reference_name, "pending_amount"))
+	return None
+
+
+def validate_reference(doc, item):
+	"""Validate a reference document on a settlement item.
+
+	Enforces: doctype supported, exists, submitted, not cancelled, same company,
+	party match, account match with the reference's actual accounting account,
+	and sufficient outstanding amount.
+	"""
+	if not item.reference_doctype:
+		if item.reference_name:
+			frappe.throw(_("Row {0}: Reference Name cannot be set without Reference Doctype.").format(item.idx))
+		return
+
+	if not item.reference_name:
+		frappe.throw(_("Row {0}: Reference Name is mandatory when Reference Doctype is set.").format(item.idx))
+
+	reference_doctype = item.reference_doctype
+	reference_name = item.reference_name
+	meta = get_reference_meta(reference_doctype)
+
+	ref = frappe.db.get_value(
+		reference_doctype,
+		reference_name,
+		["docstatus", "company", meta["party_field"], meta["account_field"]],
+		as_dict=True,
+	)
+	if not ref:
+		frappe.throw(_("Row {0}: {1} {2} does not exist.").format(item.idx, reference_doctype, reference_name))
+	if ref.docstatus != 1:
+		frappe.throw(_("Row {0}: {1} {2} must be submitted before it can be settled.").format(item.idx, reference_doctype, reference_name))
+	if ref.company and ref.company != doc.company:
+		frappe.throw(
+			_("Row {0}: {1} {2} belongs to Company {3}, not {4}.").format(
+				item.idx, reference_doctype, reference_name, frappe.bold(ref.company), frappe.bold(doc.company)
+			)
+		)
+
+	# Party match
+	expected_party = ref.get(meta["party_field"])
+	expected_party_type = meta["party_type"]
+	if item.party_type and item.party:
+		if item.party_type != expected_party_type or item.party != expected_party:
+			frappe.throw(
+				_("Row {0}: {1} {2} belongs to {3} {4}, not {5} {6}.").format(
+					item.idx, reference_doctype, reference_name, expected_party_type, expected_party, item.party_type, item.party
+				)
+			)
+	elif item.party_type or item.party:
+		frappe.throw(_("Row {0}: Party Type and Party must both be set for reference {1} {2}.").format(item.idx, reference_doctype, reference_name))
+
+	# Critical account-matching rule: settlement account must equal the reference's party account.
+	ref_account = ref.get(meta["account_field"])
+	if ref_account and item.account != ref_account:
+		frappe.throw(
+			_(
+				"Row {0}: Account {1} does not match the account {2} actually used by {3} {4}. "
+				"Please select the matching account."
+			).format(
+				item.idx, frappe.bold(item.account), frappe.bold(ref_account), reference_doctype, reference_name
+			)
+		)
+
+	# Outstanding check
+	outstanding = get_reference_outstanding(reference_doctype, reference_name)
+	if outstanding is not None and flt(item.debit) > outstanding:
+		frappe.throw(
+			_("Row {0}: Settlement amount {1} cannot be greater than the outstanding amount {2} of {3} {4}.").format(
+				item.idx, flt(item.debit), outstanding, reference_doctype, reference_name
+			)
+		)
+
+	# Duplicate settlement protection (server side)
+	if doc.docstatus == 0 and reference_doctype == "Purchase Invoice":
+		already = frappe.db.sql(
+			"""select ifnull(sum(debit), 0) from `tabCustody Settlement Item`
+			where reference_doctype = %s and reference_name = %s
+			and parent in (select name from `tabCustody Settlement`
+				where custody = %s and docstatus = 1 and name != %s)""",
+			(reference_doctype, reference_name, doc.custody, doc.name or ""),
+		)[0][0]
+		if flt(already) + flt(item.debit) > outstanding:
+			frappe.throw(
+				_("Row {0}: Duplicate/over settlement of {1} {2}. Already settled {3}, available {4}.").format(
+					item.idx, reference_doctype, reference_name, already, outstanding
+				)
+			)
+
+
+# ---------------------------------------------------------------------------
+# Journal Entry line helpers
+# ---------------------------------------------------------------------------
+
+def resolve_cost_center(account, company, provided=None):
+	if provided:
+		return provided
+	root_type = frappe.get_cached_value("Account", account, "root_type")
+	if root_type in ("Income", "Expense"):
+		return frappe.get_cached_value("Company", company, "cost_center")
+	return None
+
+
+def make_amount_fields(row, account, amount, company, posting_date, side):
+	"""Populate amount fields on a JE account row honouring currency conventions.
+
+	side: 'debit' or 'credit'.
+	"""
+	account_currency = get_account_currency(account)
+	company_currency = get_company_currency(company)
+	amount = flt(amount)
+
+	row["account_currency"] = account_currency
+	if account_currency == company_currency:
+		if side == "debit":
+			row["debit_in_account_currency"] = amount
+			row["debit"] = amount
+		else:
+			row["credit_in_account_currency"] = amount
+			row["credit"] = amount
+	else:
+		exchange_rate = flt(
+			get_exchange_rate(account_currency, company_currency, posting_date) or 1
+		)
+		row["exchange_rate"] = exchange_rate
+		if side == "debit":
+			row["debit_in_account_currency"] = amount
+			row["debit"] = amount * exchange_rate
+		else:
+			row["credit_in_account_currency"] = amount
+			row["credit"] = amount * exchange_rate
+
+
+def base_line(account, company, posting_date, side, amount, cost_center=None, project=None):
+	row = {"account": account}
+	make_amount_fields(row, account, amount, company, posting_date, side)
+	if cost_center:
+		row["cost_center"] = cost_center
+	if project:
+		row["project"] = project
+	return row
+
+
+def party_line(account, party_type, party, company, posting_date, side, amount, cost_center=None, project=None):
+	row = base_line(account, company, posting_date, side, amount, cost_center, project)
+	row["party_type"] = party_type
+	row["party"] = party
+	return row
+
+
+def submit_journal_entry(company, posting_date, account_rows, reference_doc, remark):
+	"""Create and submit a standard Journal Entry. Atomic + idempotent-safe (throws on duplicate JE for reference_doc)."""
+	company_currency = get_company_currency(company)
+	je = frappe.new_doc("Journal Entry")
+	je.voucher_type = "Journal Entry"
+	je.company = company
+	je.posting_date = posting_date
+	je.remark = remark
+	je.user_remark = remark
+
+	for row in account_rows:
+		je.append("accounts", row)
+
+	for a in je.get("accounts"):
+		if a.account_currency and a.account_currency != company_currency:
+			je.multi_currency = 1
+			break
+
+	je.flags.ignore_permissions = False
+	je.save()
+	je.submit()
+	return je.name

@@ -1,0 +1,100 @@
+# Copyright (c) 2026, Factory Customizations Team and contributors
+# For license information, please see license.txt
+
+import frappe
+from frappe import _
+from frappe.model.document import Document
+from frappe.utils import flt
+
+APPROVER_ROLES = ("Custody Approver", "Accounts Manager", "System Manager")
+
+
+class CustodyRequest(Document):
+	def before_submit(self):
+		if self.status != "Draft":
+			frappe.throw(_("Only Draft requests can be submitted."))
+		self.validate_mandatory()
+		self.status = "Pending Approval"
+
+	def before_cancel(self):
+		if self.status == "Issued":
+			frappe.throw(_("This request has already been issued as a Custody and cannot be cancelled."))
+		self.status = "Cancelled"
+		self.flags.ignore_permissions = False
+
+	def validate_mandatory(self):
+		if not self.employee:
+			frappe.throw(_("Custodian (Employee) is mandatory."))
+		if not self.custody_type:
+			frappe.throw(_("Custody Type is mandatory."))
+		if flt(self.requested_amount) <= 0:
+			frappe.throw(_("Requested amount must be greater than zero."))
+		if not self.company:
+			frappe.throw(_("Company is mandatory."))
+		if not self.currency:
+			self.currency = frappe.get_cached_value("Company", self.company, "default_currency")
+
+	# ------------------------------------------------------------------
+	# Approval workflow
+	# ------------------------------------------------------------------
+
+	@frappe.whitelist()
+	def approve(self, reason=None):
+		self._require_approver()
+		if self.status not in ("Pending Approval", "Rejected"):
+			frappe.throw(_("Only a 'Pending Approval' request can be approved."))
+		self.status = "Approved"
+		self.approved_by = frappe.session.user
+		self.approved_on = frappe.utils.today()
+		self.approval_remark = reason
+		self.save(ignore_permissions=False)
+
+	@frappe.whitelist()
+	def reject(self, reason=None):
+		self._require_approver()
+		if self.status != "Pending Approval":
+			frappe.throw(_("Only a 'Pending Approval' request can be rejected."))
+		self.status = "Rejected"
+		self.approved_by = frappe.session.user
+		self.approved_on = frappe.utils.today()
+		self.approval_remark = reason or _("Rejected")
+		self.save(ignore_permissions=False)
+
+	def _require_approver(self):
+		roles = set(frappe.get_roles())
+		if not roles.intersection(APPROVER_ROLES):
+			frappe.throw(
+				_("Only users with one of the roles {0} can approve/reject custody requests.").format(
+					", ".join(APPROVER_ROLES)
+				),
+				title=_("Permission Error"),
+			)
+
+	# ------------------------------------------------------------------
+	# Issue
+	# ------------------------------------------------------------------
+
+	@frappe.whitelist()
+	def create_custody(self):
+		if self.status != "Approved":
+			frappe.throw(_("Custody can only be created from an approved request."))
+		if self.custody:
+			frappe.throw(_("A Custody has already been created for this request: {0}").format(self.custody))
+
+		custody = frappe.new_doc("Custody")
+		custody.custody_request = self.name
+		custody.employee = self.employee
+		custody.company = self.company
+		custody.custody_type = self.custody_type
+		custody.amount = self.requested_amount
+		custody.currency = self.currency
+		custody.issue_date = self.requested_date or frappe.utils.today()
+		custody.expected_return_date = self.expected_return_date
+		custody.flags.ignore_mandatory = True
+		custody.insert()
+		self.db_set("custody", custody.name)
+		frappe.msgprint(
+			_("Custody {0} has been created. Edit and submit it to issue the funds.").format(custody.name),
+			alert=True,
+		)
+		return custody.name

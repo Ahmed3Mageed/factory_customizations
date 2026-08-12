@@ -1,0 +1,344 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "naming_series:",
+ "creation": "2026-01-01 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "naming_series",
+  "custody_request",
+  "employee",
+  "employee_name",
+  "company",
+  "department",
+  "custody_type",
+  "purpose",
+  "project",
+  "currency",
+  "issue_section",
+  "issue_date",
+  "expected_return_date",
+  "amount",
+  "custody_account",
+  "payment_account",
+  "employee_payable_account",
+  "journal_entry",
+  "balance_section",
+  "status",
+  "total_replenished",
+  "total_settled",
+  "total_returned",
+  "total_personal",
+  "balance",
+  "close_date",
+  "replenishments_section",
+  "replenishments",
+  "reimbursements_section",
+  "reimbursements",
+  "settlement_history_section",
+  "settlement_history",
+  "remarks",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "default": "CUST-.YYYY.-",
+   "fieldname": "naming_series",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Series",
+   "no_copy": 1,
+   "options": "CUST-.YYYY.-",
+   "reqd": 1
+  },
+  {
+   "fieldname": "custody_request",
+   "fieldtype": "Link",
+   "label": "Custody Request",
+   "options": "Custody Request",
+   "read_only": 1
+  },
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Employee",
+   "options": "Employee",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "employee.employee_name",
+   "fieldname": "employee_name",
+   "fieldtype": "Data",
+   "label": "Employee Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "department",
+   "fieldtype": "Link",
+   "label": "Department",
+   "options": "Department"
+  },
+  {
+   "default": "Temporary",
+   "fieldname": "custody_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Custody Type",
+   "options": "Temporary\nPermanent",
+   "reqd": 1
+  },
+  {
+   "fieldname": "purpose",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Purpose"
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "options": "Project"
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "options": "Currency",
+   "reqd": 1
+  },
+  {
+   "fieldname": "issue_section",
+   "fieldtype": "Section Break",
+   "label": "Issue"
+  },
+  {
+   "default": "Today",
+   "fieldname": "issue_date",
+   "fieldtype": "Date",
+   "label": "Issue Date",
+   "reqd": 1
+  },
+  {
+   "depends_on": "eval:doc.custody_type == 'Temporary'",
+   "fieldname": "expected_return_date",
+   "fieldtype": "Date",
+   "label": "Expected Return Date",
+   "mandatory_depends_on": "eval:doc.custody_type == 'Temporary'"
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Original Amount",
+   "options": "currency",
+   "reqd": 1
+  },
+  {
+   "fieldname": "custody_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Custody Account",
+   "options": "Account",
+   "reqd": 1
+  },
+  {
+   "fieldname": "payment_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Payment Account",
+   "options": "Account",
+   "reqd": 1
+  },
+  {
+   "fieldname": "employee_payable_account",
+   "fieldtype": "Link",
+   "label": "Employee Payable Account",
+   "options": "Account"
+  },
+  {
+   "fieldname": "journal_entry",
+   "fieldtype": "Link",
+   "label": "Issue Journal Entry",
+   "options": "Journal Entry",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "balance_section",
+   "fieldtype": "Section Break",
+   "label": "Status and Balance"
+  },
+  {
+   "default": "Draft",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "no_copy": 1,
+   "options": "Draft\nIssued\nActive\nPartially Settled\nSettled\nClosed\nCancelled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_replenished",
+   "fieldtype": "Currency",
+   "label": "Total Replenished",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_settled",
+   "fieldtype": "Currency",
+   "label": "Total Settled (Custody-funded)",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_returned",
+   "fieldtype": "Currency",
+   "label": "Total Returned",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_personal",
+   "fieldtype": "Currency",
+   "label": "Total Employee Personal",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "balance",
+   "fieldtype": "Currency",
+   "label": "Current Balance",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "close_date",
+   "fieldtype": "Date",
+   "label": "Close Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "replenishments_section",
+   "fieldtype": "Section Break",
+   "label": "Replenishments (Permanent Custody)"
+  },
+  {
+   "fieldname": "replenishments",
+   "fieldtype": "Table",
+   "label": "Replenishments",
+   "options": "Custody Replenishment"
+  },
+  {
+   "fieldname": "reimbursements_section",
+   "fieldtype": "Section Break",
+   "label": "Employee Reimbursements"
+  },
+  {
+   "fieldname": "reimbursements",
+   "fieldtype": "Table",
+   "label": "Reimbursements",
+   "options": "Employee Reimbursement"
+  },
+  {
+   "fieldname": "settlement_history_section",
+   "fieldtype": "Section Break",
+   "label": "Settlement History"
+  },
+  {
+   "fieldname": "settlement_history",
+   "fieldtype": "Table",
+   "label": "Settlement History",
+   "options": "Custody Settlement History",
+   "read_only": 1
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Custody",
+   "print_hide": 1,
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "is_submittable": 1,
+ "links": [
+  {
+   "group": "Settlements",
+   "link_doctype": "Custody Settlement",
+   "link_fieldname": "custody"
+  }
+ ],
+ "modified": "2026-01-01 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Custody",
+ "name": "Custody",
+ "naming_rule": "By \"Naming Series\" field",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "amend": 0,
+   "cancel": 0,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Custody User",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "amend": 0,
+   "cancel": 0,
+   "create": 0,
+   "delete": 0,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts User",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "delete": 0,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

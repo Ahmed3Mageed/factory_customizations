@@ -1,0 +1,66 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-01-01 00:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "custody_account",
+  "employee_payable_account",
+  "payment_account",
+  "return_to_account"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "custody_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Default Custody Account",
+   "options": "Account"
+  },
+  {
+   "fieldname": "employee_payable_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Default Employee Payable Account",
+   "options": "Account"
+  },
+  {
+   "fieldname": "payment_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Default Payment (Cash/Bank) Account",
+   "options": "Account"
+  },
+  {
+   "fieldname": "return_to_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Default Return-to (Cash/Bank) Account",
+   "options": "Account"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-01-01 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Custody",
+ "name": "Custody Setting Default",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

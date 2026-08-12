@@ -1,0 +1,91 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-01-01 00:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+  "field_order": [
+   "settlement",
+   "posting_date",
+   "total_debit",
+   "custody_consumed",
+   "personal",
+   "returned",
+   "balance_after",
+   "journal_entry"
+  ],
+ "fields": [
+  {
+   "fieldname": "settlement",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Settlement",
+   "options": "Custody Settlement",
+   "read_only": 1
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Posting Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_debit",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Total Debit",
+   "read_only": 1
+  },
+  {
+   "fieldname": "custody_consumed",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Custody Consumed",
+   "read_only": 1
+  },
+  {
+   "fieldname": "personal",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Employee Personal",
+   "read_only": 1
+  },
+  {
+   "fieldname": "returned",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Returned",
+   "read_only": 1
+  },
+  {
+   "fieldname": "balance_after",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Balance After",
+   "read_only": 1
+  },
+  {
+   "fieldname": "journal_entry",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Journal Entry",
+   "options": "Journal Entry",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-01-01 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Custody",
+ "name": "Custody Settlement History",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
