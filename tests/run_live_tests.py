@@ -301,6 +301,9 @@ def main():
 	sett_doc = get_resource(client.base, client.auth, "Custody Settlement", sett.get("message"))
 	ok("settlement JE created", bool(sett_doc.get("journal_entry")), sett_doc)
 	created["JE"].append(sett_doc.get("journal_entry"))
+	ok("PI outstanding reduced after settlement",
+		flt(get_resource(client.base, client.auth, "Purchase Invoice", pi.get("message")).get("outstanding_amount")) == 0,
+		f"PI outstanding: {get_resource(client.base, client.auth, 'Purchase Invoice', pi.get('message')).get('outstanding_amount')}")
 	ok("settlement balances (Dr PI payable / Cr Custody)",
 		flt(sett_doc.get("custody_consumed")) == 600 and flt(sett_doc.get("total_personal")) == 0, sett_doc)
 	ok("custody balance after settle = 400", flt(get_resource(client.base, client.auth, "Custody", custody).get("balance")) == 400,
@@ -353,6 +356,9 @@ def main():
 	})
 	created["Settlement"].append(ps1.get("message"))
 	client.submit("Custody Settlement", ps1.get("message"))
+	ok("PI outstanding reduced after settlement",
+		flt(get_resource(client.base, client.auth, "Purchase Invoice", pi2.get("message")).get("outstanding_amount")) == 0,
+		f"PI outstanding: {get_resource(client.base, client.auth, 'Purchase Invoice', pi2.get('message')).get('outstanding_amount')}")
 	ok("permanent balance after settle = 400", flt(get_resource(client.base, client.auth, "Custody", pc).get("balance")) == 400,
 		get_resource(client.base, client.auth, "Custody", pc).get("balance"))
 

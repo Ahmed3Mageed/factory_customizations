@@ -163,9 +163,12 @@ class CustodySettlement(Document):
 				else:
 					party_type = "Employee"
 					party = custody.employee
-			rows.append(
-				party_line(item.account, party_type, party, self.company, posting_date, "debit", item.debit, cost_center=item.cost_center, project=item.project)
-			)
+			row = party_line(item.account, party_type, party, self.company, posting_date, "debit", item.debit,
+				cost_center=item.cost_center, project=item.project)
+			if item.reference_doctype and item.reference_name:
+				row["reference_type"] = item.reference_doctype
+				row["reference_name"] = item.reference_name
+			rows.append(row)
 
 		# Cr Custody account for the custody-consumed portion (with Employee party)
 		if flt(self.custody_consumed) > 0:
