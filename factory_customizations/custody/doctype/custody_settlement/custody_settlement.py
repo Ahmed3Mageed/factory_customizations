@@ -9,6 +9,7 @@ from frappe.utils import flt, getdate
 from factory_customizations.accounting.custody_accounting import (
 	get_current_balance,
 	get_default_account,
+	get_reference_meta,
 	get_reference_outstanding as _get_ref_outstanding,
 	party_line,
 	submit_journal_entry,
@@ -37,8 +38,8 @@ class CustodySettlement(Document):
 		self.update_custody_status()
 
 	def on_cancel(self):
-		self._cancel_journal_entry()
 		self.remove_history_from_custody()
+		self._cancel_journal_entry()
 		self.update_custody_status()
 
 	# ------------------------------------------------------------------
@@ -149,16 +150,22 @@ class CustodySettlement(Document):
 		for item in self.get("items"):
 			party_type = item.party_type
 			party = item.party
-			if item.party_type == "Employee" and not item.party:
+			if party_type == "Employee" and not party:
 				party = custody.employee
-			if party_type and party:
-				rows.append(
-					party_line(item.account, party_type, party, self.company, posting_date, "debit", item.debit, cost_center=item.cost_center, project=item.project)
-				)
-			else:
-				rows.append(
-					party_line(item.account, None, None, self.company, posting_date, "debit", item.debit, cost_center=item.cost_center, project=item.project)
-				)
+			if not party_type:
+				# ERPNext requires a Party on every Receivable/Payable JE line.
+				# A referenced document uses its own party; otherwise the funds
+				# are owed by/owed to the custody employee.
+				if item.reference_doctype and item.reference_name:
+					meta = get_reference_meta(item.reference_doctype)
+					party_type = meta["party_type"]
+					party = frappe.db.get_value(item.reference_doctype, item.reference_name, meta["party_field"])
+				else:
+					party_type = "Employee"
+					party = custody.employee
+			rows.append(
+				party_line(item.account, party_type, party, self.company, posting_date, "debit", item.debit, cost_center=item.cost_center, project=item.project)
+			)
 
 		# Cr Custody account for the custody-consumed portion (with Employee party)
 		if flt(self.custody_consumed) > 0:
@@ -169,7 +176,7 @@ class CustodySettlement(Document):
 		# Cr Employee Payable for the employee personal-funding portion
 		if flt(self.total_personal) > 0:
 			rows.append(
-				party_line(self.employee_payable_account, None, None, self.company, posting_date, "credit", self.total_personal)
+				party_line(self.employee_payable_account, "Employee", custody.employee, self.company, posting_date, "credit", self.total_personal)
 			)
 
 		# Cash return: Dr return account / Cr Custody account
@@ -182,7 +189,7 @@ class CustodySettlement(Document):
 			)
 
 		remark = _("Custody settlement {0} for {1}").format(self.name, self.custody)
-		self.journal_entry = submit_journal_entry(self.company, posting_date, rows, self, remark)
+		self.db_set("journal_entry", submit_journal_entry(self.company, posting_date, rows, self, remark))
 
 	# ------------------------------------------------------------------
 	# Custody linkage

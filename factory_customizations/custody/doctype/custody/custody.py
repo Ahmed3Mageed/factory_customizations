@@ -12,6 +12,7 @@ from factory_customizations.accounting.custody_accounting import (
 	get_custody_balance,
 	get_custody_totals,
 	get_default_account,
+	get_submitted_replenished_amount,
 	get_total_personal_submitted,
 	get_total_reimbursed_submitted,
 	party_line,
@@ -30,11 +31,10 @@ class Custody(Document):
 		self.validate_child_totals()
 
 	def before_submit(self):
-		if self.docstatus == 0 and self.status == "Draft":
+		if not self.journal_entry:
 			self.status = "Issued"
-			if not self.journal_entry:
-				je_name = self._create_issue_journal_entry()
-				self.journal_entry = je_name
+			je_name = self._create_issue_journal_entry()
+			self.journal_entry = je_name
 
 	def on_submit(self):
 		self.update_custody_status()
@@ -50,6 +50,9 @@ class Custody(Document):
 				)
 			)
 		self._cancel_replenishments_and_reimbursements()
+		if self.custody_request:
+			frappe.db.set_value("Custody Request", self.custody_request, "custody", "")
+			self.db_set("custody_request", "")
 		if self.journal_entry and frappe.db.get_value("Journal Entry", self.journal_entry, "docstatus") == 1:
 			frappe.get_doc("Journal Entry", self.journal_entry).cancel()
 			self.db_set("journal_entry", "")
@@ -118,8 +121,8 @@ class Custody(Document):
 		self.total_reimbursed = flt(
 			sum(flt(r.amount) for r in self.get("reimbursements") or [] if r.status == "Submitted")
 		)
-		if not self.name:
-			# unsaved document: no settlements exist yet
+		if self.is_new():
+			# unsaved document (name may already be assigned by autoname): no settlements exist yet
 			self.total_settled = 0
 			self.total_returned = 0
 			self.total_personal = 0
@@ -200,7 +203,7 @@ class Custody(Document):
 			if flt(row.amount) <= 0:
 				frappe.throw(_("Reimbursement row {0}: amount must be greater than zero.").format(row.idx))
 			remark = _("Employee reimbursement {0} for {1}").format(row.idx, self.name)
-			rows = [party_line(self.employee_payable_account, None, None, self.company, posting_date, "debit", row.amount)]
+			rows = [party_line(self.employee_payable_account, "Employee", self.employee, self.company, posting_date, "debit", row.amount)]
 			rows.append(party_line(row.payment_account or self.payment_account, None, None, self.company, posting_date, "credit", row.amount))
 			je_name = submit_journal_entry(self.company, posting_date, rows, self, remark)
 			frappe.db.set_value("Employee Reimbursement", row.name, {"status": "Submitted", "journal_entry": je_name})
@@ -258,13 +261,22 @@ class Custody(Document):
 		if self.docstatus != 1:
 			return
 		balance = flt(get_custody_balance(self.name))
+		totals = get_custody_totals(self.name)
+		self.db_set(
+			{
+				"balance": balance,
+				"total_settled": totals.custody_consumed,
+				"total_returned": totals.total_returned,
+				"total_personal": totals.total_personal,
+				"total_replenished": get_submitted_replenished_amount(self.name),
+			}
+		)
 		if self.custody_type == "Temporary":
 			if self.status == "Closed" or self.status == "Cancelled":
 				return
 			if balance == 0 and self.status not in ("Settled",):
 				self.db_set("status", "Settled")
 			elif balance != 0:
-				totals = get_custody_totals(self.name)
 				new_status = "Partially Settled" if totals.custody_consumed else "Issued"
 				if new_status != self.status:
 					self.db_set("status", new_status)

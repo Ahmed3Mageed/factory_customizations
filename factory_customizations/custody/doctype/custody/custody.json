@@ -234,23 +234,25 @@
    "fieldtype": "Section Break",
    "label": "Replenishments (Permanent Custody)"
   },
-  {
-   "fieldname": "replenishments",
-   "fieldtype": "Table",
-   "label": "Replenishments",
-   "options": "Custody Replenishment"
-  },
-  {
-   "fieldname": "reimbursements_section",
-   "fieldtype": "Section Break",
-   "label": "Employee Reimbursements"
-  },
-  {
-   "fieldname": "reimbursements",
-   "fieldtype": "Table",
-   "label": "Reimbursements",
-   "options": "Employee Reimbursement"
-  },
+   {
+    "fieldname": "replenishments",
+    "fieldtype": "Table",
+    "label": "Replenishments",
+    "options": "Custody Replenishment",
+    "allow_on_submit": 1
+   },
+   {
+    "fieldname": "reimbursements_section",
+    "fieldtype": "Section Break",
+    "label": "Employee Reimbursements"
+   },
+   {
+    "fieldname": "reimbursements",
+    "fieldtype": "Table",
+    "label": "Reimbursements",
+    "options": "Employee Reimbursement",
+    "allow_on_submit": 1
+   },
   {
    "fieldname": "settlement_history_section",
    "fieldtype": "Section Break",

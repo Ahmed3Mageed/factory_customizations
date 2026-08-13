@@ -43,22 +43,30 @@ class CustodyRequest(Document):
 		self._require_approver()
 		if self.status not in ("Pending Approval", "Rejected"):
 			frappe.throw(_("Only a 'Pending Approval' request can be approved."))
-		self.status = "Approved"
-		self.approved_by = frappe.session.user
-		self.approved_on = frappe.utils.today()
-		self.approval_remark = reason
-		self.save(ignore_permissions=False)
+		# db_set on the submitted doc (frappe disallows changing status via save after submission)
+		self.db_set(
+			{
+				"status": "Approved",
+				"approved_by": frappe.session.user,
+				"approved_on": frappe.utils.today(),
+				"approval_remark": reason,
+			}
+		)
 
 	@frappe.whitelist()
 	def reject(self, reason=None):
 		self._require_approver()
 		if self.status != "Pending Approval":
 			frappe.throw(_("Only a 'Pending Approval' request can be rejected."))
-		self.status = "Rejected"
-		self.approved_by = frappe.session.user
-		self.approved_on = frappe.utils.today()
-		self.approval_remark = reason or _("Rejected")
-		self.save(ignore_permissions=False)
+		# db_set on the submitted doc (frappe disallows changing status via save after submission)
+		self.db_set(
+			{
+				"status": "Rejected",
+				"approved_by": frappe.session.user,
+				"approved_on": frappe.utils.today(),
+				"approval_remark": reason or _("Rejected"),
+			}
+		)
 
 	def _require_approver(self):
 		roles = set(frappe.get_roles())

@@ -43,7 +43,11 @@ def api_call(base, auth, method, params=None, verb="POST"):
 	req.add_header("Content-Type", "application/x-www-form-urlencoded")
 	try:
 		with urllib.request.urlopen(req) as resp:
-			return json.loads(resp.read().decode())
+			res = json.loads(resp.read().decode())
+			# v1 resource endpoints return the method result under "data"
+			if "data" in res and "message" not in res:
+				res["message"] = res["data"]
+			return res
 	except urllib.error.HTTPError as e:
 		body = e.read().decode()
 		try:
@@ -54,7 +58,7 @@ def api_call(base, auth, method, params=None, verb="POST"):
 
 
 def get_resource(base, auth, doctype, name):
-	url = base.rstrip("/") + f"/api/resource/{doctype}/{urllib.parse.quote(name)}"
+	url = base.rstrip("/") + f"/api/resource/{urllib.parse.quote(doctype)}/{urllib.parse.quote(name)}"
 	req = urllib.request.Request(url, method="GET")
 	req.add_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
 	with urllib.request.urlopen(req) as resp:
@@ -62,7 +66,32 @@ def get_resource(base, auth, doctype, name):
 
 
 def doc_action(base, auth, doctype, name, action, params=None):
-	return api_call(base, auth, f"resource/{doctype}/{urllib.parse.quote(name)}?action={action}", params or {})
+	"""Run a whitelisted document method via the REST resource endpoint.
+
+	POST /api/resource/{doctype}/{name} with `run_method=<action>` executes the
+	whitelisted method on the document (frappe.api.v1.execute_doc_method).
+	"""
+	params = dict(params or {})
+	params["run_method"] = action
+	url = base.rstrip("/") + f"/api/resource/{urllib.parse.quote(doctype)}/{urllib.parse.quote(name)}"
+	data = urllib.parse.urlencode(params).encode()
+	req = urllib.request.Request(url, data=data, method="POST")
+	req.add_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
+	req.add_header("Content-Type", "application/x-www-form-urlencoded")
+	try:
+		with urllib.request.urlopen(req) as resp:
+			res = json.loads(resp.read().decode())
+			# v1 resource endpoints return the method result under "data"
+			if "data" in res and "message" not in res:
+				res["message"] = res["data"]
+			return res
+	except urllib.error.HTTPError as e:
+		body = e.read().decode()
+		try:
+			err = json.loads(body).get("_server_messages") or json.loads(body).get("exc")
+		except Exception:
+			err = body
+		return {"_error": True, "_status": e.code, "_server_messages": err}
 
 
 class Client:
@@ -74,7 +103,11 @@ class Client:
 		return api_call(self.base, self.auth, method, params)
 
 	def insert(self, doc):
-		return self.call("frappe.client.insert", doc=json.dumps(doc))
+		res = self.call("frappe.client.insert", doc=json.dumps(doc))
+		# frappe.client.insert returns the full document; the suite uses the name
+		if not res.get("_error") and isinstance(res.get("message"), dict):
+			res["message"] = res["message"].get("name")
+		return res
 
 	def submit(self, doctype, name):
 		doc = get_resource(self.base, self.auth, doctype, name)
@@ -82,9 +115,7 @@ class Client:
 		return self.call("frappe.client.submit", doc=json.dumps(doc))
 
 	def cancel(self, doctype, name):
-		doc = get_resource(self.base, self.auth, doctype, name)
-		doc["docstatus"] = 2
-		return self.call("frappe.client.cancel", doc=json.dumps(doc))
+		return self.call("frappe.client.cancel", doctype=doctype, name=name)
 
 	def get_value(self, doctype, name, field):
 		return self.call("frappe.client.get_value", doctype=doctype, name=name, fieldname=field)
@@ -141,10 +172,10 @@ def main():
 
 	# ---- accounts ----
 	accts = client.call("frappe.client.get_list", doctype="Account",
-		filters=json.dumps({"company": company}), fields=json.dumps(["name", "account_type", "root_type"]), limit_page_length="0")
+		filters=json.dumps({"company": company}), fields=json.dumps(["name", "account_type", "root_type", "is_group"]), limit_page_length="0")
 	acct = {a["name"]: a for a in accts.get("message", [])}
 	def by_type(t):
-		return [a["name"] for a in accts.get("message", []) if a.get("account_type") == t]
+		return [a["name"] for a in accts.get("message", []) if a.get("account_type") == t and not a.get("is_group")]
 	cash = by_type("Cash") + by_type("Bank")
 	receivable = by_type("Receivable")
 	payable = by_type("Payable")
@@ -156,8 +187,9 @@ def main():
 
 	# ---- employee, supplier, item ----
 	emp_res = client.insert({
-		"doctype": "Employee", "first_name": "TEST Custodian", "employee_name": "TEST Custodian",
-		"company": company, "date_of_joining": "2026-01-01", "status": "Active",
+		"doctype": "Employee", "first_name": "TEST Custodian",
+		"company": company, "date_of_joining": "2026-01-01", "date_of_birth": "1990-01-01",
+		"gender": "Male", "status": "Active",
 	})
 	ok("employee created", not emp_res.get("_error"), emp_res.get("_server_messages"))
 	employee = emp_res.get("message")
@@ -212,8 +244,9 @@ def main():
 		pi = client.insert({
 			"doctype": "Purchase Invoice", "supplier": supplier_name, "company": company,
 			"posting_date": "2026-08-02", "due_date": "2026-08-30", "currency": "EGP",
-			"cost_center": "Main - A", "items": [{"item_code": item, "qty": 1, "rate": amount,
-				"cost_center": "Main - A", "expense_account": employee_payable}],
+			"cost_center": "Main - A", "credit_to": employee_payable,
+			"items": [{"item_code": item, "qty": 1, "rate": amount,
+				"cost_center": "Main - A", "expense_account": "Travel Expenses - A"}],
 		})
 		return pi
 
@@ -242,11 +275,10 @@ def main():
 	ok("custody JE created", bool(cust_doc.get("journal_entry")), cust_doc)
 	je = cust_doc.get("journal_entry")
 	created["JE"].append(je)
-	je_lines = client.call("frappe.client.get_list", doctype="Journal Entry Account",
-		filters=json.dumps({"parent": je}), fields=json.dumps(["account", "debit", "credit", "party_type", "party"]), limit_page_length="0")
-	accounts_in_je = {l["account"] for l in je_lines.get("message", [])}
+	je_lines = (client.call("frappe.client.get", doctype="Journal Entry", name=je).get("message") or {}).get("accounts") or []
+	accounts_in_je = {l["account"] for l in je_lines}
 	ok("issue JE Dr Custody / Cr Cash", custody_account in accounts_in_je and payment_account in accounts_in_je, accounts_in_je)
-	ok("issue JE debits exactly amount", sum(l.get("debit") or 0 for l in je_lines.get("message", [])) == 1000, je_lines)
+	ok("issue JE debits exactly amount", sum(l.get("debit") or 0 for l in je_lines) == 1000, je_lines)
 
 	print("\n== Scenario 2: temporary settlement against Purchase Invoice ==")
 	pi = new_pi(600)
@@ -357,7 +389,7 @@ def main():
 
 	# reimbursement beyond personal funding -> must fail
 	reim2 = get_resource(client.base, client.auth, "Custody", pc)
-	reim2["reimbursements"] = [{"reimbursement_date": "2026-08-08", "amount": 200, "payment_account": payment_account}]
+	reim2["reimbursements"].append({"reimbursement_date": "2026-08-08", "amount": 200, "payment_account": payment_account})
 	client.call("frappe.client.save", doc=json.dumps(reim2))
 	re2 = client.action("Custody", pc, "reimburse")
 	ok("reimbursement beyond personal funding rejected", re2.get("_error"), re2)
@@ -376,12 +408,10 @@ def main():
 		"doctype": "Custody Settlement", "custody": zc, "company": company, "posting_date": "2026-08-09",
 		"currency": "EGP", "items": [{"account": employee_payable, "debit": 200, "personal_amount": 0, "cost_center": "Main - A"}],
 	})
-	created["Settlement"].append(zs.get("message"))
-	zs_submit = client.submit("Custody Settlement", zs.get("message"))
-	ok("overspend beyond custody balance rejected", zs_submit.get("_error"), zs_submit)
+	ok("overspend beyond custody balance rejected", zs.get("_error"), zs)
 
 	# close with nonzero balance rejected
-	cx = client.action("Custody", pc, "close")
+	cx = client.action("Custody", zc, "close")
 	ok("close with nonzero balance rejected", cx.get("_error"), cx)
 
 	# wrong account for reference rejected
@@ -394,8 +424,7 @@ def main():
 		"items": [{"account": payment_account, "reference_doctype": "Purchase Invoice",
 			"reference_name": pi3.get("message"), "debit": 100, "personal_amount": 0, "cost_center": "Main - A"}],
 	})
-	ws_submit = client.submit("Custody Settlement", ws.get("message"))
-	ok("account/reference mismatch rejected", ws_submit.get("_error"), ws_submit)
+	ok("account/reference mismatch rejected", ws.get("_error"), ws)
 
 	# reference amount exceeds outstanding rejected
 	pi4 = new_pi(60)
@@ -408,8 +437,7 @@ def main():
 		"items": [{"account": pi4_doc.get("credit_to"), "reference_doctype": "Purchase Invoice",
 			"reference_name": pi4.get("message"), "debit": 100, "personal_amount": 0, "cost_center": "Main - A"}],
 	})
-	xs_submit = client.submit("Custody Settlement", xs.get("message"))
-	ok("settlement exceeding outstanding rejected", xs_submit.get("_error"), xs_submit)
+	ok("settlement exceeding outstanding rejected", xs.get("_error"), xs)
 
 	print("\n== Scenario 6: cancellation ==")
 	# cancel the personal-funded settlement on permanent custody
