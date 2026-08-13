@@ -80,7 +80,7 @@
  "links": [],
  "modified": "2026-01-01 00:00:00.000000",
  "modified_by": "Administrator",
- "module": "Custody",
+ "module": "custody",
  "name": "Custody Settlement History",
  "naming_rule": "Expression",
  "owner": "Administrator",

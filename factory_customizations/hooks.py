@@ -10,8 +10,6 @@ required_apps = ["erpnext"]
 
 # Includes in <head>
 # ------------------
-app_include_css = "/assets/factory_customizations/css/factory_customizations.css"
-app_include_js = "/assets/factory_customizations/js/factory_customizations.js"
 
 # Fixtures
 # --------

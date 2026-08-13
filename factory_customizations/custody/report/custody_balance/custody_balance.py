@@ -46,7 +46,7 @@ def get_data(filters):
 
 	custodies = frappe.db.sql(
 		f"""select name, employee, employee_name, company, custody_type, status, currency, amount
-		from `tabCustody` where {conditions} order by posting_date desc, name desc""",
+		from `tabCustody` where {conditions} order by creation desc, name desc""",
 		filters,
 		as_dict=True,
 	)

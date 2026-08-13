@@ -1,0 +1,4 @@
+include README.md
+recursive-include factory_customizations *.json *.js *.md *.txt
+recursive-include factory_customizations/public *
+recursive-include factory_customizations/www *
