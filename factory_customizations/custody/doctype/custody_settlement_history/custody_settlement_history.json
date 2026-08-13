@@ -12,8 +12,7 @@
    "custody_consumed",
    "personal",
    "returned",
-   "balance_after",
-   "journal_entry"
+   "balance_after"
   ],
  "fields": [
   {
@@ -64,14 +63,6 @@
    "fieldtype": "Currency",
    "in_list_view": 1,
    "label": "Balance After",
-   "read_only": 1
-  },
-  {
-   "fieldname": "journal_entry",
-   "fieldtype": "Link",
-   "in_list_view": 1,
-   "label": "Journal Entry",
-   "options": "Journal Entry",
    "read_only": 1
   }
  ],

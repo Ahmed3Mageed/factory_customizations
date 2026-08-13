@@ -26,10 +26,6 @@ frappe.ui.form.on("Custody Settlement", {
 		frm.trigger("recalculate");
 	},
 
-	returned_amount: function (frm) {
-		frm.trigger("recalculate");
-	},
-
 	recalculate: function (frm) {
 		if (!frm.doc.items) return;
 		let total_debit = 0;
@@ -51,9 +47,7 @@ frappe.ui.form.on("Custody Settlement", {
 		frm.set_value(
 			"balance_after",
 			flt(
-				frm.doc.balance_before -
-					(total_debit - total_personal) -
-					flt(frm.doc.returned_amount),
+				frm.doc.balance_before - (total_debit - total_personal),
 				precision("balance_after")
 			)
 		);

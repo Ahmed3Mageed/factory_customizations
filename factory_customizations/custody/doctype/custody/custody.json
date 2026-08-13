@@ -23,7 +23,7 @@
   "custody_account",
   "payment_account",
   "employee_payable_account",
-  "journal_entry",
+  "funding_payment_entry",
   "balance_section",
   "status",
   "total_replenished",
@@ -32,10 +32,6 @@
   "total_personal",
   "balance",
   "close_date",
-  "replenishments_section",
-  "replenishments",
-  "reimbursements_section",
-  "reimbursements",
   "settlement_history_section",
   "settlement_history",
   "remarks",
@@ -119,7 +115,7 @@
   {
    "fieldname": "issue_section",
    "fieldtype": "Section Break",
-   "label": "Issue"
+   "label": "Funding"
   },
   {
    "default": "Today",
@@ -155,7 +151,7 @@
    "fieldname": "payment_account",
    "fieldtype": "Link",
    "in_list_view": 1,
-   "label": "Payment Account",
+   "label": "Default Payment Account",
    "options": "Account",
    "reqd": 1
   },
@@ -166,10 +162,10 @@
    "options": "Account"
   },
   {
-   "fieldname": "journal_entry",
+   "fieldname": "funding_payment_entry",
    "fieldtype": "Link",
-   "label": "Issue Journal Entry",
-   "options": "Journal Entry",
+   "label": "Funding Payment Entry",
+   "options": "Payment Entry",
    "read_only": 1
   },
   {
@@ -185,7 +181,7 @@
    "in_list_view": 1,
    "label": "Status",
    "no_copy": 1,
-   "options": "Draft\nIssued\nActive\nPartially Settled\nSettled\nClosed\nCancelled",
+   "options": "Draft\nAwaiting Funding\nIssued\nActive\nPartially Settled\nSettled\nClosed\nCancelled",
    "read_only": 1
   },
   {
@@ -230,30 +226,6 @@
    "read_only": 1
   },
   {
-   "fieldname": "replenishments_section",
-   "fieldtype": "Section Break",
-   "label": "Replenishments (Permanent Custody)"
-  },
-   {
-    "fieldname": "replenishments",
-    "fieldtype": "Table",
-    "label": "Replenishments",
-    "options": "Custody Replenishment",
-    "allow_on_submit": 1
-   },
-   {
-    "fieldname": "reimbursements_section",
-    "fieldtype": "Section Break",
-    "label": "Employee Reimbursements"
-   },
-   {
-    "fieldname": "reimbursements",
-    "fieldtype": "Table",
-    "label": "Reimbursements",
-    "options": "Employee Reimbursement",
-    "allow_on_submit": 1
-   },
-  {
    "fieldname": "settlement_history_section",
    "fieldtype": "Section Break",
    "label": "Settlement History"
@@ -283,6 +255,21 @@
  "index_web_pages_for_search": 0,
  "is_submittable": 1,
  "links": [
+  {
+   "group": "Replenishments",
+   "link_doctype": "Custody Replenishment",
+   "link_fieldname": "custody"
+  },
+  {
+   "group": "Returns",
+   "link_doctype": "Custody Return",
+   "link_fieldname": "custody"
+  },
+  {
+   "group": "Reimbursements",
+   "link_doctype": "Custody Reimbursement",
+   "link_fieldname": "custody"
+  },
   {
    "group": "Settlements",
    "link_doctype": "Custody Settlement",

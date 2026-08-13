@@ -2,24 +2,29 @@
 # For license information, please see license.txt
 
 """
-Core accounting engine for the Custody module.
+Core accounting engine for the Custody module (Phase 2 - Money Movement).
 
-All accounting is performed through standard ERPNext Journal Entries.
-No raw GL Entry records are ever created by this module.
+All cash movements are performed through standard ERPNext Payment Entries.
+Settlements are posted through standard ERPNext Journal Entries.
+No raw GL Entry or Payment Ledger Entry records are ever created by this module
+and no raw SQL DELETE is ever issued against the accounting tables.
 
 The Custody balance lifecycle is:
 
-    Current Balance = Issued Amount
-                    + Sum(Submitted Replenishments)
-                    - Sum(Submitted Settlements : custody_consumed)
-                    - Sum(Submitted Settlements : returned_amount)
+    Funded     = amount of the submitted Funding Payment Entry (0 until funded)
+    Replenished= sum of submitted Custody Replenishments
+    Settled    = sum of submitted Custody Settlements (custody_consumed)
+    Returned   = sum of submitted Custody Returns
+
+    Current Balance = Funded + Replenished - Settled - Returned
 
 where per settlement:
 
     custody_consumed = total_debit - total_personal
 
 `total_personal` (employee personal funding) never touches the custody
-account - it is credited to the Employee Payable account instead.
+account - it is credited to the Employee Payable account instead and is paid
+back through a Custody Reimbursement Payment Entry.
 """
 
 import frappe
@@ -37,6 +42,14 @@ SUPPORTED_REFERENCE_DOCTYPES = {
 	"Expense Claim": {"party_field": "employee", "party_type": "Employee", "account_field": "payable_account"},
 	"Employee Advance": {"party_field": "employee", "party_type": "Employee", "account_field": "advance_account"},
 }
+
+# Reverse processing order for cancellation (dependencies first).
+DEPENDENT_DOCTYPES = [
+	"Custody Reimbursement",
+	"Custody Return",
+	"Custody Replenishment",
+	"Custody Settlement",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -124,11 +137,43 @@ def validate_employee_payable_account(account, company):
 # Balance calculation
 # ---------------------------------------------------------------------------
 
+def get_funded_amount(custody_name):
+	"""Amount actually funded through the submitted Funding Payment Entry (0 until funded)."""
+	row = frappe.db.get_value(
+		"Custody", custody_name, ["amount", "funding_payment_entry"], as_dict=True
+	)
+	if not row or not row.funding_payment_entry:
+		return 0.0
+	if frappe.db.get_value("Payment Entry", row.funding_payment_entry, "docstatus") != 1:
+		return 0.0
+	return flt(row.amount)
+
+
 def get_submitted_replenished_amount(custody_name):
 	return flt(
 		frappe.db.sql(
 			"""select ifnull(sum(amount), 0) from `tabCustody Replenishment`
-			where parent = %s and parenttype = 'Custody' and status = 'Submitted'""",
+			where custody = %s and docstatus = 1""",
+			custody_name,
+		)[0][0]
+	)
+
+
+def get_total_returned_amount(custody_name):
+	return flt(
+		frappe.db.sql(
+			"""select ifnull(sum(amount), 0) from `tabCustody Return`
+			where custody = %s and docstatus = 1""",
+			custody_name,
+		)[0][0]
+	)
+
+
+def get_total_reimbursed_submitted(custody_name):
+	return flt(
+		frappe.db.sql(
+			"""select ifnull(sum(amount), 0) from `tabCustody Reimbursement`
+			where custody = %s and docstatus = 1""",
 			custody_name,
 		)[0][0]
 	)
@@ -137,12 +182,11 @@ def get_submitted_replenished_amount(custody_name):
 def get_custody_totals(custody_name):
 	"""Totals from submitted Custody Settlements for a custody.
 
-	Returns dict with total_settled (custody consumed), total_returned, total_personal.
+	Returns dict with custody_consumed, total_personal, total_debit.
 	"""
-	row = frappe.db.sql(
+	return frappe.db.sql(
 		"""select
 			ifnull(sum(total_debit - total_personal), 0) as custody_consumed,
-			ifnull(sum(returned_amount), 0) as total_returned,
 			ifnull(sum(total_personal), 0) as total_personal,
 			ifnull(sum(total_debit), 0) as total_debit
 		from `tabCustody Settlement`
@@ -150,15 +194,22 @@ def get_custody_totals(custody_name):
 		custody_name,
 		as_dict=True,
 	)[0]
-	return row
 
 
 def get_current_balance(custody_name):
 	"""Current effective custody balance from the complete lifecycle
-	(Issued + Replenishments - Settlements(custody portion) - Returns)."""
-	custody = frappe.get_doc("Custody", custody_name)
+	(Funded + Replenishments - Settlements(custody portion) - Returns)."""
 	totals = get_custody_totals(custody_name)
-	return flt(custody.amount) + get_submitted_replenished_amount(custody_name) - totals.custody_consumed - totals.total_returned
+	return (
+		flt(get_funded_amount(custody_name))
+		+ get_submitted_replenished_amount(custody_name)
+		- totals.custody_consumed
+		- get_total_returned_amount(custody_name)
+	)
+
+
+# Public alias
+get_custody_balance = get_current_balance
 
 
 def get_total_personal_submitted(custody_name):
@@ -166,18 +217,55 @@ def get_total_personal_submitted(custody_name):
 	return get_custody_totals(custody_name).total_personal
 
 
-def get_total_reimbursed_submitted(custody_name):
-	return flt(
-		frappe.db.sql(
-			"""select ifnull(sum(amount), 0) from `tabEmployee Reimbursement`
-			where parent = %s and parenttype = 'Custody' and status = 'Submitted'""",
-			custody_name,
-		)[0][0]
-	)
+def get_available_balance(custody_name):
+	"""Balance available for new consumption. Recalculated AFTER the caller
+	acquires the row lock (see lock_custody)."""
+	return get_current_balance(custody_name)
 
 
-# Public alias
-get_custody_balance = get_current_balance
+def lock_custody(custody_name):
+	"""Serialize balance consumption with SELECT ... FOR UPDATE on the custody row.
+
+	Call inside the same transaction that will mutate balances (submit/cancel of
+	funding, settlement, replenishment, return or reimbursement)."""
+	if not custody_name:
+		return
+	frappe.db.get_value("Custody", custody_name, "name", for_update=True)
+
+
+# ---------------------------------------------------------------------------
+# Dependency discovery (Phase 2 - explicit links only, never text matching)
+# ---------------------------------------------------------------------------
+
+def get_dependent_documents(custody_name, include_draft=False):
+	"""Return all app-owned documents linked to a custody via explicit link fields.
+
+	Returns an ordered dict in reverse-accounting order (dependencies first):
+	reimbursements -> returns -> replenishments -> settlements.
+	"""
+	result = {}
+	for doctype in DEPENDENT_DOCTYPES:
+		filters = {"custody": custody_name}
+		if not include_draft:
+			filters["docstatus"] = ["in", [1, 2]]
+		result[doctype] = frappe.get_all(doctype, filters=filters, pluck="name")
+	return result
+
+
+def get_submitted_dependents(custody_name):
+	return get_dependent_documents(custody_name, include_draft=False)
+
+
+def cancel_dependent_documents(custody_name):
+	"""Cancel every submitted app-owned dependent document in reverse accounting order.
+
+	Each dependent document's own on_cancel cancels its Payment Entry / Journal Entry.
+	Runs inside the caller's transaction; any failure aborts the whole cascade."""
+	lock_custody(custody_name)
+	for doctype in DEPENDENT_DOCTYPES:
+		for name in frappe.get_all(doctype, filters={"custody": custody_name, "docstatus": 1}, pluck="name"):
+			doc = frappe.get_doc(doctype, name)
+			doc.cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -378,25 +466,73 @@ def party_line(account, party_type, party, company, posting_date, side, amount, 
 	return row
 
 
-def submit_journal_entry(company, posting_date, account_rows, reference_doc, remark):
-	"""Create and submit a standard Journal Entry. Atomic + idempotent-safe (throws on duplicate JE for reference_doc)."""
-	company_currency = get_company_currency(company)
-	je = frappe.new_doc("Journal Entry")
-	je.voucher_type = "Journal Entry"
-	je.company = company
-	je.posting_date = posting_date
-	je.remark = remark
-	je.user_remark = remark
+# ---------------------------------------------------------------------------
+# Payment Entry helpers (Phase 2 - all cash movements go through standard PEs)
+# ---------------------------------------------------------------------------
 
-	for row in account_rows:
-		je.append("accounts", row)
+def submit_payment_entry(
+	company,
+	posting_date,
+	payment_type,
+	party_type,
+	party,
+	paid_from,
+	paid_to,
+	amount,
+	reference_doc,
+	custody=None,
+	dependency_field=None,
+	dependency_value=None,
+	remark=None,
+):
+	"""Create and submit a standard Payment Entry (Pay/Receive). Returns the PE name.
 
-	for a in je.get("accounts"):
-		if a.account_currency and a.account_currency != company_currency:
-			je.multi_currency = 1
-			break
+	paid_from / paid_to semantics follow ERPNext Payment Entry:
+	  - Pay:     party account is `paid_to` (debited), Cash/Bank is `paid_from` (credited).
+	  - Receive: Cash/Bank is `paid_from` (debited), party account is `paid_to` (credited).
 
-	je.flags.ignore_permissions = False
-	je.save()
-	je.submit()
-	return je.name
+	The PE is linked back to the custody (and optionally its source document) through
+	app-owned Link fields so cancellation/deletion can be cascaded explicitly.
+	"""
+	from erpnext.accounts.utils import get_account_currency as _acc_cur
+
+	amount = flt(amount)
+	if amount <= 0:
+		frappe.throw(_("Payment amount must be greater than zero."))
+	if not paid_from or not paid_to:
+		frappe.throw(_("Paid From and Paid To accounts are mandatory."))
+
+	pe = frappe.new_doc("Payment Entry")
+	pe.payment_type = payment_type
+	pe.company = company
+	pe.posting_date = posting_date
+	pe.party_type = party_type
+	pe.party = party
+	pe.paid_from = paid_from
+	pe.paid_to = paid_to
+	pe.paid_amount = amount
+	pe.received_amount = amount
+	pe.reference_no = "{0}-{1}".format(reference_doc.doctype, reference_doc.name)
+	pe.reference_date = posting_date
+	pe.custom_remarks = 1
+	pe.remarks = remark or _("Custody {0} - {1} {2}").format(custody or reference_doc.name, payment_type, amount)
+
+	if custody and frappe.get_meta("Payment Entry").has_field("custody"):
+		pe.custody = custody
+	if dependency_field and dependency_value and frappe.get_meta("Payment Entry").has_field(dependency_field):
+		pe.set(dependency_field, dependency_value)
+
+	pe.save()
+	pe.submit()
+	return pe.name
+
+
+def cancel_payment_entry(pe_name, ignore_links=False):
+	"""Cancel a submitted Payment Entry using the standard API. Safe to call on any docstatus."""
+	if not pe_name:
+		return
+	pe = frappe.get_doc("Payment Entry", pe_name)
+	if pe.docstatus == 1:
+		if ignore_links:
+			pe.flags.ignore_links = True
+		pe.cancel()

@@ -3,24 +3,24 @@
 
 import frappe
 from frappe import _
-from frappe.model.document import Document
 from frappe.utils import flt, getdate
+
+from erpnext.controllers.accounts_controller import AccountsController
 
 from factory_customizations.accounting.custody_accounting import (
 	get_current_balance,
 	get_default_account,
 	get_reference_meta,
 	get_reference_outstanding as _get_ref_outstanding,
-	party_line,
-	submit_journal_entry,
+	lock_custody,
+	make_amount_fields,
 	validate_employee_payable_account,
-	validate_payment_account,
 	validate_party,
 	validate_reference,
 )
 
 
-class CustodySettlement(Document):
+class CustodySettlement(AccountsController):
 	def validate(self):
 		self.validate_company_and_custody()
 		self.validate_dates()
@@ -30,17 +30,50 @@ class CustodySettlement(Document):
 		self.validate_conditional_accounts()
 
 	def before_submit(self):
+		# Row-lock the custody so concurrent settlements cannot double-spend the balance.
+		lock_custody(self.custody)
 		self.validate_balance_availability()
 
 	def on_submit(self):
-		self._create_settlement_journal_entry()
+		# A Custody Settlement is itself the accounting source document (like a
+		# Purchase Invoice). It posts General Ledger entries directly against itself
+		# (voucher_type = "Custody Settlement", voucher_no = self.name) and never
+		# creates a separate Journal Entry. ERPNext maintains the Payment Ledger for
+		# the Receivable/Payable rows; rows that reference a Purchase Invoice reduce
+		# that invoice's outstanding through the standard PLE / outstanding path.
+		self._make_gl_entries()
 		self.add_history_to_custody()
 		self.update_custody_status()
 
 	def on_cancel(self):
+		# Reversing the GL entries (and the linked Payment Ledger rows) restores the
+		# Purchase Invoice outstanding and the custody balance in one standard step.
+		from erpnext.accounts.general_ledger import make_reverse_gl_entries
+
+		# A source accounting document is always back-linked by its own ledger rows,
+		# so the standard cancel back-link guard would otherwise refuse the cancel.
+		# Tell Frappe to ignore those ledger/repost doctypes for this cancel, exactly
+		# as Purchase Invoice / Journal Entry do.
+		self.ignore_linked_doctypes = (
+			"GL Entry",
+			"Payment Ledger Entry",
+			"Repost Item Valuation",
+			"Repost Payment Ledger",
+			"Repost Payment Ledger Items",
+			"Repost Accounting Ledger",
+			"Repost Accounting Ledger Items",
+			"Unreconcile Payment",
+			"Unreconcile Payment Entries",
+		)
 		self.remove_history_from_custody()
-		self._cancel_journal_entry()
+		make_reverse_gl_entries(voucher_type=self.doctype, voucher_no=self.name, update_outstanding="Yes")
 		self.update_custody_status()
+
+	# on_trash is inherited from AccountsController: it only removes linked ledger
+	# rows when the Accounts Settings flag "delete_linked_ledger_entries" is on
+	# (default off). The app never deletes GL Entry / Payment Ledger Entry rows
+	# directly; a cancelled settlement's balanced ledger rows stay as ERPNext's
+	# audit trail, exactly as for any cancelled accounting document.
 
 	# ------------------------------------------------------------------
 	# Validation
@@ -93,9 +126,8 @@ class CustodySettlement(Document):
 		self.total_personal = flt(sum(flt(i.personal_amount) for i in self.get("items")))
 		self.custody_consumed = flt(self.total_debit - self.total_personal)
 		self.total_settled = self.total_debit
-		self.returned_amount = flt(self.returned_amount)
 		self.balance_before = flt(get_current_balance(self.custody))
-		self.balance_after = flt(self.balance_before - self.custody_consumed - self.returned_amount)
+		self.balance_after = flt(self.balance_before - self.custody_consumed)
 
 		if flt(self.total_settled) <= 0:
 			frappe.throw(_("Total settlement amount must be greater than zero."))
@@ -103,8 +135,9 @@ class CustodySettlement(Document):
 			frappe.throw(_("Total personal amount cannot exceed total debit amount."))
 
 	def validate_balance_availability(self):
-		"""The custody portion (and any return) must be covered by the current custody balance.
-		The personal portion is funded by the employee and is never constrained by the custody balance."""
+		"""The custody portion must be covered by the current custody balance.
+		The personal portion is funded by the employee and is never constrained by the custody balance.
+		Cash returns are handled by the standalone Custody Return doctype."""
 		balance_before = flt(get_current_balance(self.custody))
 		if flt(self.custody_consumed) > balance_before:
 			frappe.throw(
@@ -112,12 +145,6 @@ class CustodySettlement(Document):
 					"Settlement exceeds the current custody balance. Custody portion {0} is greater than the "
 					"available balance {1}. Increase the personal (employee-funded) portion or reduce the amount."
 				).format(flt(self.custody_consumed), balance_before)
-			)
-		if flt(self.returned_amount) > flt(balance_before - self.custody_consumed):
-			frappe.throw(
-				_("Returned amount {0} cannot exceed the remaining custody balance {1}.").format(
-					flt(self.returned_amount), flt(balance_before - self.custody_consumed)
-				)
 			)
 
 	def validate_conditional_accounts(self):
@@ -129,70 +156,101 @@ class CustodySettlement(Document):
 					_("Employee Payable Account is mandatory when employee personal funding is used. Configure it in Custody Settings.")
 				)
 			validate_employee_payable_account(self.employee_payable_account, self.company)
-		if flt(self.returned_amount) > 0:
-			if not self.return_to_account:
-				self.return_to_account = get_default_account(self.company, "return_to_account")
-			if not self.return_to_account:
-				frappe.throw(
-					_("Return To Account is mandatory when returning cash. Configure it in Custody Settings.")
-				)
-			validate_payment_account(self.return_to_account, self.company)
 
 	# ------------------------------------------------------------------
-	# Accounting
+	# Accounting - direct GL entries (no Journal Entry document)
 	# ------------------------------------------------------------------
 
-	def _create_settlement_journal_entry(self):
+	def _make_gl_entries(self):
+		from erpnext.accounts.general_ledger import make_gl_entries
+
 		posting_date = getdate(self.posting_date)
 		custody = frappe.get_doc("Custody", self.custody)
-		rows = []
+		gl_map = []
 
 		for item in self.get("items"):
-			party_type = item.party_type
-			party = item.party
-			if party_type == "Employee" and not party:
-				party = custody.employee
-			if not party_type:
-				# ERPNext requires a Party on every Receivable/Payable JE line.
-				# A referenced document uses its own party; otherwise the funds
-				# are owed by/owed to the custody employee.
-				if item.reference_doctype and item.reference_name:
-					meta = get_reference_meta(item.reference_doctype)
-					party_type = meta["party_type"]
-					party = frappe.db.get_value(item.reference_doctype, item.reference_name, meta["party_field"])
-				else:
-					party_type = "Employee"
-					party = custody.employee
-			row = party_line(item.account, party_type, party, self.company, posting_date, "debit", item.debit,
-				cost_center=item.cost_center, project=item.project)
-			if item.reference_doctype and item.reference_name:
-				row["reference_type"] = item.reference_doctype
-				row["reference_name"] = item.reference_name
-			rows.append(row)
+			gl_map.append(self._build_gl_row(
+				account=item.account,
+				party_type=item.party_type,
+				party=item.party,
+				side="debit",
+				amount=item.debit,
+				custody=custody,
+				item=item,
+				posting_date=posting_date,
+				against_voucher_type=item.reference_doctype,
+				against_voucher=item.reference_name,
+			))
 
 		# Cr Custody account for the custody-consumed portion (with Employee party)
 		if flt(self.custody_consumed) > 0:
-			rows.append(
-				party_line(custody.custody_account, "Employee", custody.employee, self.company, posting_date, "credit", self.custody_consumed)
-			)
+			gl_map.append(self._build_gl_row(
+				account=custody.custody_account,
+				party_type="Employee",
+				party=custody.employee,
+				side="credit",
+				amount=self.custody_consumed,
+				custody=custody,
+				posting_date=posting_date,
+			))
 
 		# Cr Employee Payable for the employee personal-funding portion
 		if flt(self.total_personal) > 0:
-			rows.append(
-				party_line(self.employee_payable_account, "Employee", custody.employee, self.company, posting_date, "credit", self.total_personal)
-			)
-
-		# Cash return: Dr return account / Cr Custody account
-		if flt(self.returned_amount) > 0:
-			rows.append(
-				party_line(self.return_to_account, None, None, self.company, posting_date, "debit", self.returned_amount)
-			)
-			rows.append(
-				party_line(custody.custody_account, "Employee", custody.employee, self.company, posting_date, "credit", self.returned_amount)
-			)
+			gl_map.append(self._build_gl_row(
+				account=self.employee_payable_account,
+				party_type="Employee",
+				party=custody.employee,
+				side="credit",
+				amount=self.total_personal,
+				custody=custody,
+				posting_date=posting_date,
+			))
 
 		remark = _("Custody settlement {0} for {1}").format(self.name, self.custody)
-		self.db_set("journal_entry", submit_journal_entry(self.company, posting_date, rows, self, remark))
+		if gl_map:
+			make_gl_entries(gl_map, update_outstanding="Yes")
+
+	def _build_gl_row(self, account, party_type, party, side, amount, custody,
+			item=None, posting_date=None, against_voucher_type=None, against_voucher=None):
+		"""Build a single GL dict via AccountsController.get_gl_dict.
+
+		party_type/party are resolved for Receivable/Payable accounts only (ERPNext
+		requires a party on those); they are cleared for other account types.
+		against_voucher_type/against_voucher drive the Payment Ledger and the
+		Purchase Invoice outstanding reduction for referenced PI rows.
+		"""
+		account_type = frappe.get_cached_value("Account", account, "account_type")
+		is_party_account = account_type in ("Receivable", "Payable")
+
+		if is_party_account and not party_type:
+			# A referenced document uses its own party; otherwise the funds are
+			# owed by/owed to the custody employee.
+			if against_voucher_type and against_voucher:
+				meta = get_reference_meta(against_voucher_type)
+				party_type = meta["party_type"]
+				party = frappe.db.get_value(against_voucher_type, against_voucher, meta["party_field"])
+			else:
+				party_type = "Employee"
+				party = custody.employee
+		if not is_party_account:
+			# Party is only allowed (and only meaningful) on Receivable/Payable rows.
+			party_type = None
+			party = None
+
+		row = {"account": account, "party_type": party_type, "party": party}
+		make_amount_fields(row, account, amount, self.company, posting_date, side)
+		if item and item.get("cost_center"):
+			row["cost_center"] = item.cost_center
+		elif frappe.get_cached_value("Account", account, "root_type") in ("Income", "Expense"):
+			row["cost_center"] = frappe.get_cached_value("Company", self.company, "cost_center")
+		if item and item.get("project"):
+			row["project"] = item.project
+		if against_voucher_type and against_voucher and is_party_account:
+			# GL Entry stores these as against_voucher_type / against_voucher, and
+			# the Payment Ledger uses them to reduce the Purchase Invoice outstanding.
+			row["against_voucher_type"] = against_voucher_type
+			row["against_voucher"] = against_voucher
+		return self.get_gl_dict(row, account_currency=frappe.get_cached_value("Account", account, "account_currency"))
 
 	# ------------------------------------------------------------------
 	# Custody linkage
@@ -209,14 +267,6 @@ class CustodySettlement(Document):
 
 	def update_custody_status(self):
 		frappe.get_doc("Custody", self.custody).update_custody_status()
-
-	def _cancel_journal_entry(self):
-		if not self.journal_entry:
-			return
-		je = frappe.get_doc("Journal Entry", self.journal_entry)
-		if je.docstatus == 1:
-			je.cancel()
-		self.db_set("journal_entry", "")
 
 	# ------------------------------------------------------------------
 	# UI helpers

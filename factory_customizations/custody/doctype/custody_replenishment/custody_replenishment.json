@@ -1,19 +1,107 @@
 {
  "actions": [],
  "allow_rename": 0,
+ "autoname": "naming_series:",
  "creation": "2026-01-01 00:00:00.000000",
  "doctype": "DocType",
- "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "naming_series",
+  "custody",
+  "custody_info_section",
+  "employee",
+  "employee_name",
+  "company",
+  "department",
+  "custody_type",
+  "currency",
+  "replenishment_section",
   "replenishment_date",
   "amount",
   "payment_account",
-  "journal_entry",
+  "payment_entry",
   "status",
-  "remarks"
+  "remarks",
+  "amended_from"
  ],
  "fields": [
+  {
+   "default": "CUST-REP-.YYYY.-",
+   "fieldname": "naming_series",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Series",
+   "no_copy": 1,
+   "options": "CUST-REP-.YYYY.-",
+   "reqd": 1
+  },
+  {
+   "fieldname": "custody",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Custody",
+   "options": "Custody",
+   "reqd": 1
+  },
+  {
+   "fieldname": "custody_info_section",
+   "fieldtype": "Section Break",
+   "label": "Custody Information"
+  },
+  {
+   "fetch_from": "custody.employee",
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Employee",
+   "options": "Employee",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "employee.employee_name",
+   "fieldname": "employee_name",
+   "fieldtype": "Data",
+   "label": "Employee Name",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "custody.company",
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fetch_from": "custody.department",
+   "fieldname": "department",
+   "fieldtype": "Link",
+   "label": "Department",
+   "options": "Department",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "custody.custody_type",
+   "fieldname": "custody_type",
+   "fieldtype": "Data",
+   "label": "Custody Type",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "custody.currency",
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "replenishment_section",
+   "fieldtype": "Section Break",
+   "label": "Replenishment"
+  },
   {
    "default": "Today",
    "fieldname": "replenishment_date",
@@ -35,42 +123,97 @@
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Payment Account",
-   "options": "Account"
+   "options": "Account",
+   "reqd": 1
   },
   {
-   "fieldname": "journal_entry",
+   "fieldname": "payment_entry",
    "fieldtype": "Link",
    "in_list_view": 1,
-   "label": "Journal Entry",
-   "options": "Journal Entry",
+   "label": "Payment Entry",
+   "options": "Payment Entry",
    "read_only": 1
   },
   {
-   "default": "Pending",
+   "default": "Draft",
    "fieldname": "status",
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Status",
-   "options": "Pending\nSubmitted\nCancelled",
+   "no_copy": 1,
+   "options": "Draft\nSubmitted\nCancelled",
    "read_only": 1
   },
   {
    "fieldname": "remarks",
    "fieldtype": "Small Text",
    "label": "Remarks"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Custody Replenishment",
+   "print_hide": 1,
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,
- "istable": 1,
+ "is_submittable": 1,
  "links": [],
  "modified": "2026-01-01 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "custody",
  "name": "Custody Replenishment",
- "naming_rule": "Expression",
+ "naming_rule": "By \"Naming Series\" field",
  "owner": "Administrator",
- "permissions": [],
+ "permissions": [
+  {
+   "amend": 0,
+   "cancel": 0,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Custody User",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "amend": 0,
+   "cancel": 0,
+   "create": 0,
+   "delete": 0,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts User",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "delete": 0,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  }
+ ],
  "sort_field": "modified",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "track_changes": 1
 }

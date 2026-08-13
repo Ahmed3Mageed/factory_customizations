@@ -9,14 +9,15 @@ from frappe.utils import flt, getdate
 from erpnext.accounts.utils import get_account_currency
 
 from factory_customizations.accounting.custody_accounting import (
+	cancel_dependent_documents,
+	cancel_payment_entry,
 	get_custody_balance,
 	get_custody_totals,
 	get_default_account,
 	get_submitted_replenished_amount,
-	get_total_personal_submitted,
-	get_total_reimbursed_submitted,
-	party_line,
-	submit_journal_entry,
+	get_total_returned_amount,
+	lock_custody,
+	submit_payment_entry,
 	validate_custody_account,
 	validate_employee_payable_account,
 	validate_payment_account,
@@ -28,13 +29,13 @@ class Custody(Document):
 		self.validate_company_and_amount()
 		self.set_default_accounts()
 		self.validate_accounts()
-		self.validate_child_totals()
+		self.validate_funded_amount_is_locked()
+		self.refresh_balance_fields()
 
 	def before_submit(self):
-		if not self.journal_entry:
-			self.status = "Issued"
-			je_name = self._create_issue_journal_entry()
-			self.journal_entry = je_name
+		# Phase 2: submission NEVER posts GL. It only marks the custody as ready
+		# to be funded. Cash movement happens later through the Funding Payment Entry.
+		self.status = "Awaiting Funding"
 
 	def on_submit(self):
 		self.update_custody_status()
@@ -43,34 +44,21 @@ class Custody(Document):
 		self.update_custody_status()
 
 	def on_cancel(self):
-		if self.get_submitted_settlements():
-			frappe.throw(
-				_("Custody {0} cannot be cancelled because submitted Custody Settlements exist. Cancel them first.").format(
-					self.name
-				)
-			)
-		self._cancel_replenishments_and_reimbursements()
+		# Cascade in reverse accounting order:
+		# Reimbursement -> Return -> Replenishment -> Settlement -> Funding PE.
+		self.cascade_cancel_dependents()
+		self.cancel_funding_payment_entry()
 		if self.custody_request:
 			frappe.db.set_value("Custody Request", self.custody_request, "custody", "")
 			self.db_set("custody_request", "")
-		if self.journal_entry and frappe.db.get_value("Journal Entry", self.journal_entry, "docstatus") == 1:
-			frappe.get_doc("Journal Entry", self.journal_entry).cancel()
-			self.db_set("journal_entry", "")
+		self.db_set("status", "Cancelled")
+		self.refresh_balance_fields(save=True)
 
-	def _cancel_replenishments_and_reimbursements(self):
-		"""Cancel JEs of submitted replenishment/reimbursement rows and reset them to Pending."""
-		for row in list(self.get("replenishments") or []):
-			if row.status == "Submitted" and row.journal_entry:
-				je = frappe.get_doc("Journal Entry", row.journal_entry)
-				if je.docstatus == 1:
-					je.cancel()
-				frappe.db.set_value("Custody Replenishment", row.name, {"status": "Pending", "journal_entry": ""})
-		for row in list(self.get("reimbursements") or []):
-			if row.status == "Submitted" and row.journal_entry:
-				je = frappe.get_doc("Journal Entry", row.journal_entry)
-				if je.docstatus == 1:
-					je.cancel()
-				frappe.db.set_value("Employee Reimbursement", row.name, {"status": "Pending", "journal_entry": ""})
+	def on_trash(self):
+		# Only reached for draft/cancelled custodys (submitted ones are blocked by Frappe).
+		if self.docstatus == 1:
+			return
+		self.delete_dependent_documents()
 
 	# ------------------------------------------------------------------
 	# Validation
@@ -114,129 +102,196 @@ class Custody(Document):
 		validate_employee_payable_account(self.employee_payable_account, self.company)
 		validate_payment_account(self.payment_account, self.company)
 
-	def validate_child_totals(self):
-		self.total_replenished = flt(
-			sum(flt(r.amount) for r in self.get("replenishments") or [] if r.status == "Submitted")
-		)
-		self.total_reimbursed = flt(
-			sum(flt(r.amount) for r in self.get("reimbursements") or [] if r.status == "Submitted")
-		)
-		if self.is_new():
-			# unsaved document (name may already be assigned by autoname): no settlements exist yet
-			self.total_settled = 0
-			self.total_returned = 0
-			self.total_personal = 0
-			self.balance = flt(self.amount)
-			return
+	def validate_funded_amount_is_locked(self):
+		if self.docstatus == 1 and self.funding_payment_entry:
+			old_amount = frappe.db.get_value("Custody", self.name, "amount")
+			if old_amount is not None and flt(old_amount) != flt(self.amount):
+				frappe.throw(
+					_("The custody amount cannot be changed after it has been funded by Payment Entry {0}.").format(
+						self.funding_payment_entry
+					)
+				)
+
+	def refresh_balance_fields(self, save=False):
+		values = self.get_balance_fields()
+		if save:
+			self.db_set(values)
+		else:
+			for key, value in values.items():
+				setattr(self, key, value)
+
+	def get_balance_fields(self):
+		if not self.name:
+			return {
+				"balance": 0,
+				"total_settled": 0,
+				"total_returned": 0,
+				"total_personal": 0,
+				"total_replenished": 0,
+			}
 		totals = get_custody_totals(self.name)
-		self.total_settled = totals.custody_consumed
-		self.total_returned = totals.total_returned
-		self.total_personal = totals.total_personal
-		self.balance = get_custody_balance(self.name)
+		return {
+			"balance": flt(get_custody_balance(self.name)),
+			"total_settled": flt(totals.custody_consumed),
+			"total_returned": flt(get_total_returned_amount(self.name)),
+			"total_personal": flt(totals.total_personal),
+			"total_replenished": flt(get_submitted_replenished_amount(self.name)),
+		}
 
 	# ------------------------------------------------------------------
-	# Accounting actions
+	# Funding (Phase 2 - standard Payment Entry)
 	# ------------------------------------------------------------------
 
-	def _create_issue_journal_entry(self):
-		posting_date = getdate(self.issue_date or frappe.utils.today())
-		remark = _("Custody issue {0} to {1}").format(self.name, self.employee)
-		rows = [party_line(self.custody_account, "Employee", self.employee, self.company, posting_date, "debit", self.amount, cost_center=None)]
-		rows.append(party_line(self.payment_account, None, None, self.company, posting_date, "credit", self.amount))
-		return submit_journal_entry(self.company, posting_date, rows, self, remark)
-
 	@frappe.whitelist()
-	def replenish(self):
-		"""Submit all 'Pending' replenishment rows (Permanent custody only)."""
-		self.check_permission("write")
-		if self.custody_type != "Permanent":
-			frappe.throw(_("Replenishment is allowed only for Permanent custody."))
-		if self.status not in ("Issued", "Active"):
-			frappe.throw(_("Replenishment is allowed only for Issued/Active custody."))
+	def fund_custody(self, payment_account=None, posting_date=None):
+		"""Create and submit the Funding Payment Entry (Pay) and mark the custody Issued.
 
-		pending = [r for r in self.get("replenishments") or [] if r.status == "Pending"]
-		if not pending:
-			frappe.throw(_("No pending replenishment rows to submit."))
-
-		posting_date = getdate(self.issue_date or frappe.utils.today())
-		for row in pending:
-			if flt(row.amount) <= 0:
-				frappe.throw(_("Replenishment row {0}: amount must be greater than zero.").format(row.idx))
-			remark = _("Custody replenishment {0} for {1}").format(row.idx, self.name)
-			rows = [party_line(self.custody_account, "Employee", self.employee, self.company, posting_date, "debit", row.amount)]
-			rows.append(party_line(row.payment_account or self.payment_account, None, None, self.company, posting_date, "credit", row.amount))
-			je_name = submit_journal_entry(self.company, posting_date, rows, self, remark)
-			frappe.db.set_value("Custody Replenishment", row.name, {"status": "Submitted", "journal_entry": je_name})
-
-		self.reload()
-		self.update_custody_status()
-		return True
-
-	@frappe.whitelist()
-	def reimburse(self):
-		"""Submit all 'Pending' employee reimbursement rows.
-
-		Reimbursements pay back the employee's personal funds. They are capped
-		by the total personal funding already submitted in settlements.
+		Party: Employee | Account Paid To: Custody Account | Paid From: Bank/Cash.
 		"""
 		self.check_permission("write")
-		if self.status not in ("Issued", "Active", "Partially Settled", "Settled"):
-			frappe.throw(_("Reimbursement is allowed only on issued custody."))
-
-		pending = [r for r in self.get("reimbursements") or [] if r.status == "Pending"]
-		if not pending:
-			frappe.throw(_("No pending reimbursement rows to submit."))
-
-		total_personal = get_total_personal_submitted(self.name)
-		total_reimbursed = get_total_reimbursed_submitted(self.name)
-		requested = sum(flt(r.amount) for r in pending)
-
-		if total_reimbursed + requested > total_personal:
+		lock_custody(self.name)
+		if self.docstatus != 1:
+			frappe.throw(_("Only a submitted custody can be funded."))
+		if self.status != "Awaiting Funding":
 			frappe.throw(
-				_("Reimbursement of {0} exceeds the employee's submitted personal funding of {1} (already reimbursed {2}).").format(
-					requested, total_personal, total_reimbursed
+				_("Custody {0} is not awaiting funding (current status: {1}).").format(self.name, self.status)
+			)
+		if self.funding_payment_entry:
+			frappe.throw(
+				_("Custody {0} is already funded by Payment Entry {1}.").format(
+					self.name, self.funding_payment_entry
 				)
 			)
 
-		posting_date = getdate(self.issue_date or frappe.utils.today())
-		for row in pending:
-			if flt(row.amount) <= 0:
-				frappe.throw(_("Reimbursement row {0}: amount must be greater than zero.").format(row.idx))
-			remark = _("Employee reimbursement {0} for {1}").format(row.idx, self.name)
-			rows = [party_line(self.employee_payable_account, "Employee", self.employee, self.company, posting_date, "debit", row.amount)]
-			rows.append(party_line(row.payment_account or self.payment_account, None, None, self.company, posting_date, "credit", row.amount))
-			je_name = submit_journal_entry(self.company, posting_date, rows, self, remark)
-			frappe.db.set_value("Employee Reimbursement", row.name, {"status": "Submitted", "journal_entry": je_name})
+		account = payment_account or self.payment_account or get_default_account(self.company, "payment_account")
+		if not account:
+			frappe.throw(_("Payment (Bank/Cash) account is mandatory to fund the custody."))
+		validate_payment_account(account, self.company)
 
-		self.reload()
+		posting_date = getdate(posting_date or self.issue_date or frappe.utils.today())
+		pe_name = submit_payment_entry(
+			company=self.company,
+			posting_date=posting_date,
+			payment_type="Pay",
+			party_type="Employee",
+			party=self.employee,
+			paid_from=account,
+			paid_to=self.custody_account,
+			amount=self.amount,
+			reference_doc=self,
+			custody=self.name,
+			remark=_("Fund custody {0} to {1}").format(self.name, self.employee),
+		)
+
+		self.db_set({"funding_payment_entry": pe_name, "status": "Issued"})
+		if self.custody_request:
+			frappe.db.set_value("Custody Request", self.custody_request, "status", "Issued")
+		self.refresh_balance_fields(save=True)
 		self.update_custody_status()
-		return True
-
-	@frappe.whitelist()
-	def close(self):
-		"""Close the custody. Requires zero current balance."""
-		self.check_permission("write")
-		if self.status in ("Closed", "Cancelled"):
-			return
-		balance = get_custody_balance(self.name)
-		if flt(balance) != 0:
-			frappe.throw(
-				_("Custody cannot be closed with a current balance of {0}. Settle or return the balance first.").format(
-					flt(balance)
-				)
-			)
-		self.db_set({"status": "Closed", "close_date": frappe.utils.today()})
-		frappe.msgprint(_("Custody {0} has been closed.").format(self.name), alert=True)
-		return True
+		frappe.msgprint(
+			_("Custody {0} funded through Payment Entry {1}.").format(self.name, pe_name), alert=True
+		)
+		return pe_name
 
 	# ------------------------------------------------------------------
-	# Settlement linkage
+	# Cancellation / deletion cascade
 	# ------------------------------------------------------------------
 
 	def get_submitted_settlements(self):
 		return frappe.get_all(
 			"Custody Settlement", filters={"custody": self.name, "docstatus": 1}, pluck="name"
 		)
+
+	def cascade_cancel_dependents(self):
+		"""Cancel all submitted dependents (each cancels its own PE/JE) inside this transaction."""
+		cancel_dependent_documents(self.name)
+
+	def cancel_funding_payment_entry(self):
+		if not self.funding_payment_entry:
+			return
+		# No ignore_links: by the time on_cancel runs the custody is already
+		# docstatus=2 in the DB, so it no longer counts as a submitted back-link
+		# to the Payment Entry and the standard cancel check passes cleanly.
+		cancel_payment_entry(self.funding_payment_entry)
+		self.db_set("funding_payment_entry", "")
+
+	def get_linked_payment_entries(self):
+		return frappe.get_all(
+			"Payment Entry", filters={"custody": self.name}, pluck="name"
+		)
+
+	def delete_dependent_documents(self):
+		"""Delete every accounting + application document created by this custody.
+
+		Runs after the custody (and its dependents) have been cancelled, so every
+		accounting effect is already reversed.  Payment Entries owned by this
+		custody (the funding PE) and by Reimbursement/Return/Replenishment are
+		deleted with ``force=True``: ERPNext only removes linked GL/PLE rows when
+		the ``delete_linked_ledger_entries`` account setting is on (default off),
+		and a cancelled accounting voucher is always back-linked by its (now
+		balanced) GL entries, so the standard link check would otherwise refuse
+		the delete.  ``force`` still runs permission + on_trash checks and never
+		touches GL/PLE rows directly - the cancelled voucher's audit trail simply
+		stays behind as ERPNext keeps it for every cancelled accounting document.
+
+		Custody Settlement posts GL entries directly (it is an AccountsController
+		source document); its ledger rows are cleaned by the inherited
+		AccountsController.on_trash, so no Journal Entry step exists here.
+
+		Order: settlement-history audit rows -> application documents (each drops
+		its own accounting voucher) -> the funding Payment Entry.
+		"""
+		# 1. audit rows on the custody that back-link to settlements (normally
+		#    already removed during on_cancel; defensive).
+		for row in list(self.get("settlement_history") or []):
+			row.delete()
+
+		# 2. application documents (draft/cancelled). Reimbursement/Return/
+		#    Replenishment each force-delete their own cancelled Payment Entry
+		#    from on_trash. A Custody Settlement is itself an accounting source
+		#    document (its GL entries are posted against it directly), so it is
+		#    back-linked by its own balanced ledger rows and must be force-deleted,
+		#    exactly like a cancelled Payment Entry; its AccountsController.on_trash
+		#    still runs and cleans ledger rows per the Accounts Settings flag.
+		for doctype in ("Custody Reimbursement", "Custody Return", "Custody Replenishment"):
+			for name in frappe.get_all(doctype, filters={"custody": self.name}, pluck="name"):
+				frappe.delete_doc(doctype, name)
+		for name in frappe.get_all("Custody Settlement", filters={"custody": self.name}, pluck="name"):
+			frappe.delete_doc("Custody Settlement", name, force=True, ignore_missing=True)
+
+		# 3. remaining Payment Entries owned directly by the custody (the funding
+		#    PE). App-doc PEs were already deleted in step 2; ignore_missing keeps
+		#    this idempotent.
+		for pe_name in self.get_linked_payment_entries():
+			frappe.delete_doc("Payment Entry", pe_name, force=True, ignore_missing=True)
+
+	@frappe.whitelist()
+	def delete_with_dependents(self):
+		""""As if it never existed" - cancel + delete the custody and every document it created.
+
+		Runs inside one transaction: any failure rolls the whole cascade back.
+		The dependent-document cleanup is performed by on_trash (triggered by
+		frappe.delete_doc below) which calls delete_dependent_documents.
+		"""
+		self.check_permission("delete")
+		lock_custody(self.name)
+
+		if self.docstatus == 1:
+			# on_cancel cascades: Reimbursement -> Return -> Replenishment -> Settlement -> Funding PE
+			self.cancel()
+
+		# clear remaining app-owned links before deleting the parent last
+		self.db_set("funding_payment_entry", "")
+		if self.custody_request:
+			frappe.db.set_value("Custody Request", self.custody_request, "custody", "")
+			self.db_set("custody_request", "")
+
+		frappe.delete_doc("Custody", self.name)
+		return True
+
+	# ------------------------------------------------------------------
+	# Settlement linkage
+	# ------------------------------------------------------------------
 
 	def add_settlement_history(self, settlement):
 		"""Append a history row (called by Custody Settlement on_submit/on_cancel)."""
@@ -246,9 +301,8 @@ class Custody(Document):
 		history.total_debit = settlement.total_debit
 		history.custody_consumed = settlement.custody_consumed
 		history.personal = settlement.total_personal
-		history.returned = settlement.returned_amount
+		history.returned = 0
 		history.balance_after = get_custody_balance(self.name)
-		history.journal_entry = settlement.journal_entry
 		history.save()
 		return history
 
@@ -260,29 +314,45 @@ class Custody(Document):
 	def update_custody_status(self):
 		if self.docstatus != 1:
 			return
-		balance = flt(get_custody_balance(self.name))
+		self.refresh_balance_fields(save=True)
+		if self.status in ("Closed", "Cancelled", "Awaiting Funding"):
+			return
+		if not (self.funding_payment_entry and frappe.db.get_value("Payment Entry", self.funding_payment_entry, "docstatus") == 1):
+			return
+
+		balance = flt(self.balance)
 		totals = get_custody_totals(self.name)
-		self.db_set(
-			{
-				"balance": balance,
-				"total_settled": totals.custody_consumed,
-				"total_returned": totals.total_returned,
-				"total_personal": totals.total_personal,
-				"total_replenished": get_submitted_replenished_amount(self.name),
-			}
-		)
-		if self.custody_type == "Temporary":
-			if self.status == "Closed" or self.status == "Cancelled":
-				return
+		if self.custody_type == "Permanent":
+			if self.status == "Issued":
+				self.db_set("status", "Active")
+		else:
 			if balance == 0 and self.status not in ("Settled",):
 				self.db_set("status", "Settled")
 			elif balance != 0:
 				new_status = "Partially Settled" if totals.custody_consumed else "Issued"
 				if new_status != self.status:
 					self.db_set("status", new_status)
-		else:
-			if self.status == "Issued":
-				self.db_set("status", "Active")
+
+	# ------------------------------------------------------------------
+	# Other actions
+	# ------------------------------------------------------------------
+
+	@frappe.whitelist()
+	def close(self):
+		"""Close the custody. Requires zero current balance."""
+		self.check_permission("write")
+		if self.status in ("Closed", "Cancelled"):
+			return
+		balance = flt(get_custody_balance(self.name))
+		if balance != 0:
+			frappe.throw(
+				_("Custody cannot be closed with a current balance of {0}. Settle or return the balance first.").format(
+					balance
+				)
+			)
+		self.db_set({"status": "Closed", "close_date": frappe.utils.today()})
+		frappe.msgprint(_("Custody {0} has been closed.").format(self.name), alert=True)
+		return True
 
 	# ------------------------------------------------------------------
 	# Queries used by the UI

@@ -20,14 +20,24 @@ required_apps = ["erpnext"]
 # After Install / After Migrate
 # -----------------------------
 def after_migrate():
-    from factory_customizations.setup import create_roles, create_custody_settings
+    from factory_customizations.setup import (
+        create_custom_fields,
+        create_roles,
+        create_custody_settings,
+    )
 
+    create_custom_fields()
     create_roles()
     create_custody_settings()
 
 
 def after_install():
-    from factory_customizations.setup import create_roles, create_custody_settings
+    from factory_customizations.setup import (
+        create_custom_fields,
+        create_roles,
+        create_custody_settings,
+    )
 
+    create_custom_fields()
     create_roles()
     create_custody_settings()

@@ -7,6 +7,7 @@ from factory_customizations.accounting.custody_accounting import (
 	get_current_balance,
 	get_custody_totals,
 	get_submitted_replenished_amount,
+	get_total_returned_amount,
 )
 
 
@@ -57,7 +58,7 @@ def get_data(filters):
 		c.total_replenished = get_submitted_replenished_amount(c.name)
 		c.total_settled = totals.custody_consumed
 		c.total_personal = totals.total_personal
-		c.total_returned = totals.total_returned
+		c.total_returned = get_total_returned_amount(c.name)
 		c.balance = get_current_balance(c.name)
 		data.append(c)
 

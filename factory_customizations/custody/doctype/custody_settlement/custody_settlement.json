@@ -23,14 +23,10 @@
   "total_debit",
   "total_personal",
   "custody_consumed",
-  "returned_amount",
   "total_settled",
   "employee_payable_account",
-  "return_to_account",
   "balance_before",
   "balance_after",
-  "accounting_section",
-  "journal_entry",
   "status",
   "remarks",
   "amended_from"
@@ -138,7 +134,7 @@
   {
    "fieldname": "funding_section",
    "fieldtype": "Section Break",
-   "label": "Funding & Return"
+   "label": "Funding"
   },
   {
    "fieldname": "total_debit",
@@ -165,16 +161,10 @@
    "read_only": 1
   },
   {
-   "fieldname": "returned_amount",
-   "fieldtype": "Currency",
-   "label": "Cash Returned",
-   "options": "currency"
-  },
-  {
    "fieldname": "total_settled",
    "fieldtype": "Currency",
    "in_list_view": 1,
-   "label": "Total Settled (Custody + Returned)",
+   "label": "Total Settled",
    "options": "currency",
    "read_only": 1
   },
@@ -184,14 +174,6 @@
    "fieldtype": "Link",
    "label": "Employee Payable Account",
    "mandatory_depends_on": "eval:doc.total_personal > 0",
-   "options": "Account"
-  },
-  {
-   "depends_on": "eval:doc.returned_amount > 0",
-   "fieldname": "return_to_account",
-   "fieldtype": "Link",
-   "label": "Return-to Account",
-   "mandatory_depends_on": "eval:doc.returned_amount > 0",
    "options": "Account"
   },
   {
@@ -206,18 +188,6 @@
    "fieldtype": "Currency",
    "label": "Custody Balance After",
    "options": "currency",
-   "read_only": 1
-  },
-  {
-   "fieldname": "accounting_section",
-   "fieldtype": "Section Break",
-   "label": "Accounting"
-  },
-  {
-   "fieldname": "journal_entry",
-   "fieldtype": "Link",
-   "label": "Journal Entry",
-   "options": "Journal Entry",
    "read_only": 1
   },
   {
