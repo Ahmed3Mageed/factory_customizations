@@ -8,6 +8,7 @@ from frappe.utils import flt, getdate
 
 from erpnext.accounts.utils import get_account_currency
 
+from factory_customizations.accounting.authorization import require_custody_roles
 from factory_customizations.accounting.custody_accounting import (
 	cancel_dependent_documents,
 	cancel_payment_entry,
@@ -23,10 +24,17 @@ from factory_customizations.accounting.custody_accounting import (
 	validate_employee_payable_account,
 	validate_payment_account,
 )
+from factory_customizations.accounting.integrity_guards import (
+	validate_appointment_immutability,
+	validate_employee_appointment,
+)
 
 
 class Custody(Document):
 	def validate(self):
+		# Appointment immutability runs first so a currency change on a submitted
+		# custody is reported as an appointment change, not as a company mismatch.
+		validate_appointment_immutability(self)
 		self.validate_company_and_amount()
 		self.set_default_accounts()
 		self.validate_accounts()
@@ -36,6 +44,8 @@ class Custody(Document):
 	def before_submit(self):
 		# Phase 2: submission NEVER posts GL. It only marks the custody as ready
 		# to be funded. Cash movement happens later through the Funding Payment Entry.
+		# Phase 3.4b: only an existing, Active employee can be appointed as custodian.
+		validate_employee_appointment(self.employee, self.company)
 		self.status = "Awaiting Funding"
 
 	def on_submit(self):
@@ -153,6 +163,7 @@ class Custody(Document):
 
 		Party: Employee | Account Paid To: Custody Account | Paid From: Bank/Cash.
 		"""
+		require_custody_roles("fund", self)
 		self.check_permission("write")
 		lock_custodies([self.name])
 		if self.docstatus != 1:
@@ -257,7 +268,7 @@ class Custody(Document):
 		# 1. audit rows on the custody that back-link to settlements (normally
 		#    already removed during on_cancel; defensive).
 		for row in list(self.get("settlement_history") or []):
-			row.delete()
+			row.delete(ignore_permissions=True)
 
 		# 2. application documents (draft/cancelled). Reimbursement/Return/
 		#    Replenishment each force-delete their own cancelled Payment Entry
@@ -293,6 +304,7 @@ class Custody(Document):
 		The dependent-document cleanup is performed by on_trash (triggered by
 		frappe.delete_doc below) which calls delete_dependent_documents.
 		"""
+		require_custody_roles("cancel", self)
 		self.check_permission("delete")
 		lock_custodies(get_custody_dependency_closure(self.name))
 
@@ -342,7 +354,7 @@ class Custody(Document):
 		)
 		history.returned = 0
 		history.balance_after = get_custody_balance(self.name)
-		history.save()
+		history.db_insert()
 		return history
 
 	def add_transfer_history(self, transfer, direction):
@@ -352,18 +364,18 @@ class Custody(Document):
 		history.transfer_direction = direction
 		history.transfer_amount = transfer.amount
 		history.balance_after = get_custody_balance(self.name)
-		history.save()
+		history.db_insert()
 		return history
 
 	def remove_settlement_history(self, settlement_name):
 		for row in list(self.get("settlement_history") or []):
 			if row.settlement == settlement_name:
-				row.delete()
+				row.delete(ignore_permissions=True)
 
 	def remove_transfer_history(self, transfer_name):
 		for row in list(self.get("settlement_history") or []):
 			if row.transfer == transfer_name:
-				row.delete()
+				row.delete(ignore_permissions=True)
 
 	def update_custody_status(self):
 		if self.docstatus != 1:
@@ -394,6 +406,7 @@ class Custody(Document):
 	@frappe.whitelist()
 	def close(self):
 		"""Close the custody. Requires zero current balance."""
+		require_custody_roles("close", self)
 		self.check_permission("write")
 		if self.status in ("Closed", "Cancelled"):
 			return

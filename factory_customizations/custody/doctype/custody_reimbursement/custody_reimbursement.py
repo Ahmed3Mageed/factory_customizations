@@ -6,6 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, getdate
 
+from factory_customizations.accounting.authorization import require_custody_roles
 from factory_customizations.accounting.custody_accounting import (
 	cancel_payment_entry,
 	get_total_personal_submitted,
@@ -24,6 +25,7 @@ class CustodyReimbursement(Document):
 		self.validate_payment_account()
 
 	def before_submit(self):
+		require_custody_roles("reimburse", self)
 		lock_custodies([self.custody])
 		self.validate_personal_funding_available()
 

@@ -6,6 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, getdate
 
+from factory_customizations.accounting.authorization import require_custody_roles
 from factory_customizations.accounting.custody_accounting import (
 	get_current_balance,
 	lock_custodies,
@@ -21,6 +22,7 @@ class CustodyTransfer(Document):
 		self.validate_amount()
 
 	def before_submit(self):
+		require_custody_roles("transfer", self)
 		lock_custodies(self._involved_custodies())
 		self.load_and_validate_custodies()
 		self.validate_amount()

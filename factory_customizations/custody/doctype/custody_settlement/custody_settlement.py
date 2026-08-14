@@ -14,6 +14,7 @@ from factory_customizations.accounting.custody_accounting import (
 	get_reference_outstanding as _get_ref_outstanding,
 	lock_custodies,
 	make_amount_fields,
+	validate_account_company,
 	validate_employee_payable_account,
 	validate_party,
 	validate_reference,
@@ -116,6 +117,16 @@ class CustodySettlement(AccountsController):
 	def validate_items(self):
 		if not self.get("items"):
 			frappe.throw(_("At least one settlement item is required."))
+
+		company_currency = frappe.get_cached_value("Company", self.company, "default_currency")
+		custody_account = frappe.db.get_value("Custody", self.custody, "custody_account")
+		allocated_custody_accounts = {
+			frappe.db.get_value("Custody", a.custody, "custody_account")
+			for a in (self.get("funding_allocations") or [])
+			if a.custody
+		}
+		prohibited_custody_accounts = {custody_account} | allocated_custody_accounts
+
 		for item in self.get("items"):
 			if flt(item.debit) <= 0:
 				frappe.throw(_("Row {0}: Debit amount must be greater than zero.").format(item.idx))
@@ -129,6 +140,36 @@ class CustodySettlement(AccountsController):
 						item.idx, flt(item.personal_amount), flt(item.debit)
 					)
 				)
+
+			# 1. Account existence, company match, non-group
+			validate_account_company(item.account, self.company)
+
+			# 2. Hard-blocked account categories: Cash/Bank and Self-Custody
+			account_type = frappe.get_cached_value("Account", item.account, "account_type")
+			if account_type in ("Bank", "Cash"):
+				frappe.throw(
+					_(
+						"Row {0}: Settlement cannot be posted directly to Cash/Bank account {1}. "
+						"Use Custody Return or Custody Replenishment instead."
+					).format(item.idx, frappe.bold(item.account))
+				)
+			if item.account in prohibited_custody_accounts:
+				frappe.throw(
+					_("Row {0}: Cannot settle against the custody account {1} of Custody {2}.").format(
+						item.idx, frappe.bold(item.account), frappe.bold(self.custody)
+					)
+				)
+
+			# 3. Account currency guard (D-3 single-currency enforcement)
+			acc_currency = frappe.get_cached_value("Account", item.account, "account_currency")
+			if acc_currency and acc_currency != company_currency:
+				frappe.throw(
+					_(
+						"Row {0}: Account {1} uses currency {2}, which does not match Company currency {3}. "
+						"Multi-currency settlement is not supported."
+					).format(item.idx, frappe.bold(item.account), acc_currency, company_currency)
+				)
+
 			validate_party(item.party_type, item.party, self.company)
 			validate_reference(self, item)
 

@@ -6,6 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, getdate
 
+from factory_customizations.accounting.authorization import require_custody_roles
 from factory_customizations.accounting.custody_accounting import (
 	cancel_payment_entry,
 	get_current_balance,
@@ -23,6 +24,7 @@ class CustodyReturn(Document):
 		self.validate_return_to_account()
 
 	def before_submit(self):
+		require_custody_roles("return", self)
 		lock_custodies([self.custody])
 		self.validate_available_balance()
 

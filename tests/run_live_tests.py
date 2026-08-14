@@ -131,7 +131,11 @@ class Client:
 		return res
 
 	def submit(self, doctype, name):
+		if not name:
+			return {"_error": True, "_server_messages": "no {doctype} name to submit".format(doctype=doctype)}
 		doc = get_resource(self.base, self.auth, doctype, name)
+		if doc.get("_error"):
+			return doc
 		doc["docstatus"] = 1
 		return self.call("frappe.client.submit", doc=json.dumps(doc))
 
@@ -270,7 +274,8 @@ def main():
 	client = Client(site, key, secret)
 	created = {"Employee": [], "Supplier": [], "Item": [], "PI": [], "Custody": [],
 			   "Settlement": [], "Request": [], "Replenishment": [], "Return": [],
-   "Reimbursement": [], "Transfer": [], "PE": [], "JE": [], "Unrelated": []}
+   "Reimbursement": [], "Transfer": [], "PE": [], "JE": [], "Unrelated": [],
+   "Account": [], "CostCenter": [], "User": []}
 
 	print(f"== Setup on {site} ==")
 	company = "A"
@@ -295,13 +300,15 @@ def main():
 	receivable = by_type("Receivable")
 	payable = by_type("Payable")
 	expense = by_root("Expense")
+	asset = [a for a in by_root("Asset") if a not in cash and a not in receivable]
+	fixed_asset_account = next((a for a in asset if "Equipment" in a or "Buildings" in a or "Furniture" in a), asset[0] if asset else None)
 	ok("accounts available", bool(cash and receivable and payable and expense), f"{cash} {receivable} {payable} {expense[:3]}")
 	payment_account = cash[0]
 	custody_account = next((a for a in receivable if "1610" in a), receivable[0])
 	alternate_custody_account = next((a for a in receivable if a != custody_account), None)
 	employee_payable = next((a for a in payable if "2110" in a), payable[0])
 	expense_account = next((a for a in expense if "Travel" in a), expense[0])
-	print(f"    payment={payment_account} custody={custody_account} emp_payable={employee_payable} expense={expense_account}")
+	print(f"    payment={payment_account} custody={custody_account} emp_payable={employee_payable} expense={expense_account} asset={fixed_asset_account}")
 
 	emp = client.insert({"doctype": "Employee", "first_name": "TEST Custodian", "company": company,
 		"date_of_joining": "2026-01-01", "date_of_birth": "1990-01-01", "gender": "Male", "status": "Active"})
@@ -416,8 +423,11 @@ def main():
 	# Debit PI payable / Credit Custody account
 	ok("S3 GL debits PI payable 600", flt(gln.get(pi_payable)) == 600, str(gln.get(pi_payable)))
 	ok("S3 GL credits custody account 600", flt(gln.get(custody_account)) == -600, str(gln.get(custody_account)))
-	# PI row carries the Purchase Invoice outstanding reference (against_voucher)
-	pi_rows = [r for r in gl if r.get("account") == pi_payable and r.get("debit")]
+	# PI row carries the Purchase Invoice outstanding reference (against_voucher).
+	# Only the active rows count: settlement series names are reused across runs
+	# (Frappe reverts the series when the doc is deleted), so cancelled GL rows of
+	# a previously-deleted settlement of the same name stay as the audit trail.
+	pi_rows = [r for r in gl if r.get("account") == pi_payable and r.get("debit") and not r.get("is_cancelled")]
 	ok("S3 GL PI row has against_voucher_type=Purchase Invoice",
 		bool(pi_rows) and pi_rows[0].get("against_voucher_type") == "Purchase Invoice", str(pi_rows))
 	ok("S3 GL PI row against_voucher = PI name",
@@ -1857,11 +1867,543 @@ def main():
 		flt(get_resource(client.base, client.auth, "Payment Entry", S35e_pe).get("docstatus")) == 2,
 		get_resource(client.base, client.auth, "Payment Entry", S35e_pe).get("docstatus"))
 
+	# ---------------------------------------------------------------- S36 (Phase 3.4b)
+	print("\n== S36: master-data integrity guards + appointment validation (Phase 3.4b) ==")
+
+	print("-- S36a: Employee referenced by a custody cannot be deleted --")
+	S36a_emp = client.insert({"doctype": "Employee", "first_name": "TEST Guard A", "company": company,
+		"date_of_joining": "2026-01-01", "date_of_birth": "1990-01-01", "gender": "Male", "status": "Active"})
+	ok("S36a guard employee created", not S36a_emp.get("_error"), S36a_emp.get("_server_messages"))
+	S36a_emp = S36a_emp.get("message")
+	if S36a_emp:
+		created["Employee"].append(S36a_emp)
+	S36a_req = client.insert({"doctype": "Custody Request", "employee": S36a_emp, "company": company,
+		"custody_type": "Permanent", "purpose": "TEST guard", "currency": "EGP",
+		"requested_amount": 100, "requested_date": "2026-08-01"})
+	S36a_rn = S36a_req.get("message")
+	created["Request"].append(S36a_rn)
+	if S36a_emp and S36a_rn:
+		client.submit("Custody Request", S36a_rn)
+		client.action("Custody Request", S36a_rn, "approve")
+		S36a_c = client.action("Custody Request", S36a_rn, "create_custody").get("message")
+		created["Custody"].append(S36a_c)
+		ok("S36a guard custody submitted", not client.submit("Custody", S36a_c).get("_error"), "submit failed")
+		S36a_del = client.delete("Employee", S36a_emp)
+		ok("S36a employee delete rejected while custody exists", S36a_del.get("_error"), S36a_del.get("_server_messages"))
+		S36a_force = client.call("frappe.client.delete", doctype="Employee", name=S36a_emp, force=1)
+		ok("S36a employee force-delete rejected by guard",
+			S36a_force.get("_error"), S36a_force.get("_server_messages"))
+		ok("S36a custody still submitted",
+			flt(get_resource(client.base, client.auth, "Custody", S36a_c).get("docstatus")) == 1, "")
+		client.action("Custody", S36a_c, "delete_with_dependents")
+		ok("S36a custody removed", get_resource(client.base, client.auth, "Custody", S36a_c).get("_error"), "")
+		client.cancel("Custody Request", S36a_rn)
+		client.delete("Custody Request", S36a_rn)
+		created["Request"].remove(S36a_rn)
+		S36a_del2 = client.delete("Employee", S36a_emp)
+		ok("S36a employee deletable after custody removed", not S36a_del2.get("_error"), S36a_del2.get("_server_messages"))
+		if not S36a_del2.get("_error"):
+			created["Employee"].remove(S36a_emp)
+
+	print("-- S36b: Account referenced as custody account cannot be deleted --")
+	custody_acct_meta = get_resource(client.base, client.auth, "Account", custody_account)
+	S36b_acct = client.insert({"doctype": "Account", "account_name": "TEST Custody Acct 36b",
+		"parent_account": custody_acct_meta.get("parent_account"), "company": company,
+		"root_type": custody_acct_meta.get("root_type"),
+		"account_type": custody_acct_meta.get("account_type"), "is_group": 0})
+	ok("S36b guard account created", not S36b_acct.get("_error"), S36b_acct.get("_server_messages"))
+	S36b_acct = S36b_acct.get("message")
+	if S36b_acct:
+		created["Account"].append(S36b_acct)
+		S36b_c = make_custody("Permanent", 100)
+		S36b_doc = get_resource(client.base, client.auth, "Custody", S36b_c)
+		S36b_rn = S36b_doc.get("custody_request")
+		S36b_doc["custody_account"] = S36b_acct
+		S36b_save = client.save_doc(S36b_doc)
+		ok("S36b guard custody account saved", not S36b_save.get("_error"), S36b_save.get("_server_messages"))
+		S36b_sub = client.submit("Custody", S36b_c)
+		ok("S36b guard custody submitted (unfunded, no GL)", not S36b_sub.get("_error"), S36b_sub.get("_server_messages"))
+		ok("S36b guard custody on guard account",
+			get_resource(client.base, client.auth, "Custody", S36b_c).get("custody_account") == S36b_acct, "")
+		S36b_del = client.delete("Account", S36b_acct)
+		ok("S36b account delete rejected while custody references it",
+			S36b_del.get("_error"), S36b_del.get("_server_messages"))
+		S36b_force = client.call("frappe.client.delete", doctype="Account", name=S36b_acct, force=1)
+		ok("S36b account force-delete rejected by guard",
+			S36b_force.get("_error"), S36b_force.get("_server_messages"))
+		ok("S36b custody still submitted",
+			flt(get_resource(client.base, client.auth, "Custody", S36b_c).get("docstatus")) == 1, "")
+		client.action("Custody", S36b_c, "delete_with_dependents")
+		ok("S36b custody removed", get_resource(client.base, client.auth, "Custody", S36b_c).get("_error"), "")
+		if S36b_rn:
+			client.cancel("Custody Request", S36b_rn)
+			client.delete("Custody Request", S36b_rn)
+			created["Request"].remove(S36b_rn)
+		S36b_del2 = client.delete("Account", S36b_acct)
+		ok("S36b account deletable after custody removed", not S36b_del2.get("_error"), S36b_del2.get("_server_messages"))
+		if not S36b_del2.get("_error"):
+			created["Account"].remove(S36b_acct)
+
+	print("-- S36c: Cost Center referenced by a settlement cannot be deleted --")
+	S36c_cc_meta = get_resource(client.base, client.auth, "Cost Center", "Main - A")
+	S36c_cc = client.insert({"doctype": "Cost Center", "cost_center_name": "TEST CC 36c",
+		"parent_cost_center": S36c_cc_meta.get("parent_cost_center"), "company": company,
+		"is_group": 0, "disabled": 0})
+	ok("S36c guard cost center created", not S36c_cc.get("_error"), S36c_cc.get("_server_messages"))
+	S36c_cc = S36c_cc.get("message")
+	if S36c_cc:
+		created["CostCenter"].append(S36c_cc)
+		S36c_c = funded_custody("Permanent", 1000)
+		S36c_sett = client.insert({"doctype": "Custody Settlement", "custody": S36c_c, "company": company,
+			"posting_date": "2026-08-12", "currency": "EGP",
+			"items": [{"account": expense_account, "debit": 100, "personal_amount": 0, "cost_center": S36c_cc}]})
+		created["Settlement"].append(S36c_sett.get("message"))
+		ok("S36c draft settlement on guard cost center saved",
+			not S36c_sett.get("_error"), S36c_sett.get("_server_messages"))
+		ok("S36c draft settlement not submitted",
+			flt(get_resource(client.base, client.auth, "Custody Settlement", S36c_sett.get("message")).get("docstatus")) == 0,
+			"")
+		S36c_del = client.delete("Cost Center", S36c_cc)
+		ok("S36c cost center delete rejected while referenced", S36c_del.get("_error"), S36c_del.get("_server_messages"))
+		S36c_force = client.call("frappe.client.delete", doctype="Cost Center", name=S36c_cc, force=1)
+		ok("S36c cost center force-delete rejected by guard",
+			S36c_force.get("_error"), S36c_force.get("_server_messages"))
+		client.action("Custody", S36c_c, "delete_with_dependents")
+		ok("S36c custody removed", get_resource(client.base, client.auth, "Custody", S36c_c).get("_error"), "")
+		S36c_del2 = client.delete("Cost Center", S36c_cc)
+		ok("S36c cost center deletable after settlement removed",
+			not S36c_del2.get("_error"), S36c_del2.get("_server_messages"))
+		if not S36c_del2.get("_error"):
+			created["CostCenter"].remove(S36c_cc)
+
+	print("-- S36d: Purchase Invoice referenced by a settlement cannot be cancelled/deleted --")
+	S36d_pi = new_pi(100)
+	created["PI"].append(S36d_pi.get("message"))
+	client.submit("Purchase Invoice", S36d_pi.get("message"))
+	S36d_c = funded_custody("Permanent", 1000)
+	S36d_pi_acct = get_resource(client.base, client.auth, "Purchase Invoice", S36d_pi.get("message")).get("credit_to")
+	S36d_sett = client.insert({"doctype": "Custody Settlement", "custody": S36d_c, "company": company,
+		"posting_date": "2026-08-12", "currency": "EGP",
+		"items": [{"account": S36d_pi_acct, "reference_doctype": "Purchase Invoice",
+			"reference_name": S36d_pi.get("message"), "debit": 100, "personal_amount": 0, "cost_center": "Main - A"}]})
+	created["Settlement"].append(S36d_sett.get("message"))
+	ok("S36d PI settlement submitted",
+		not client.submit("Custody Settlement", S36d_sett.get("message")).get("_error"),
+		S36d_sett.get("_server_messages"))
+	S36d_cancel = client.cancel("Purchase Invoice", S36d_pi.get("message"))
+	ok("S36d PI cancel rejected while settlement references it",
+		S36d_cancel.get("_error"), S36d_cancel.get("_server_messages"))
+	ok("S36d PI still submitted after rejected cancel",
+		flt(get_resource(client.base, client.auth, "Purchase Invoice", S36d_pi.get("message")).get("docstatus")) == 1,
+		"")
+	S36d_del = client.delete("Purchase Invoice", S36d_pi.get("message"))
+	ok("S36d PI delete rejected while settlement references it", S36d_del.get("_error"), S36d_del.get("_server_messages"))
+	client.action("Custody", S36d_c, "delete_with_dependents")
+	S36d_cancel2 = client.cancel("Purchase Invoice", S36d_pi.get("message"))
+	ok("S36d PI cancellable after settlement removed", not S36d_cancel2.get("_error"), S36d_cancel2.get("_server_messages"))
+	S36d_del2 = client.call("frappe.client.delete", doctype="Purchase Invoice",
+		name=S36d_pi.get("message"), force=1)
+	S36d_del2_msg = S36d_del2.get("_server_messages") or ""
+	ok("S36d PI delete blocked only by native GL link after settlement removed",
+		S36d_del2.get("_error") and "linked with GL Entry" in S36d_del2_msg,
+		S36d_del2.get("_server_messages"))
+	ok("S36d PI cancelled (guard released it)",
+		flt(get_resource(client.base, client.auth, "Purchase Invoice", S36d_pi.get("message")).get("docstatus")) == 2,
+		"")
+
+	print("-- S36e: custody cannot be submitted for a non-active employee --")
+	S36e_emp = client.insert({"doctype": "Employee", "first_name": "TEST Guard E", "company": company,
+		"date_of_joining": "2026-01-01", "date_of_birth": "1990-01-01", "gender": "Female",
+		"status": "Left", "relieving_date": "2026-07-01"})
+	ok("S36e left employee created", not S36e_emp.get("_error"), S36e_emp.get("_server_messages"))
+	S36e_emp = S36e_emp.get("message")
+	if S36e_emp:
+		created["Employee"].append(S36e_emp)
+	S36e_req = client.insert({"doctype": "Custody Request", "employee": S36e_emp, "company": company,
+		"custody_type": "Permanent", "purpose": "TEST guard", "currency": "EGP",
+		"requested_amount": 100, "requested_date": "2026-08-01"})
+	S36e_rn = S36e_req.get("message")
+	created["Request"].append(S36e_rn)
+	if S36e_emp and S36e_rn:
+		client.submit("Custody Request", S36e_rn)
+		client.action("Custody Request", S36e_rn, "approve")
+		S36e_c = client.action("Custody Request", S36e_rn, "create_custody").get("message")
+		created["Custody"].append(S36e_c)
+		S36e_sub = client.submit("Custody", S36e_c)
+		ok("S36e submit rejected for non-active employee", S36e_sub.get("_error"), S36e_sub.get("_server_messages"))
+		ok("S36e custody stays draft",
+			flt(get_resource(client.base, client.auth, "Custody", S36e_c).get("docstatus")) == 0, "")
+		client.action("Custody", S36e_c, "delete_with_dependents")
+		created["Custody"].remove(S36e_c)
+		client.cancel("Custody Request", S36e_rn)
+		client.delete("Custody Request", S36e_rn)
+		created["Request"].remove(S36e_rn)
+
+	print("-- S36f: appointment fields immutable after submission --")
+	S36f_c = funded_custody("Permanent", 100)
+	ok("S36f custody funded", bool(S36f_c), S36f_c)
+	if S36f_c and S36e_emp:
+		S36f_doc = get_resource(client.base, client.auth, "Custody", S36f_c)
+		S36f_doc["employee"] = S36e_emp
+		S36f_save = client.save_doc(S36f_doc)
+		ok("S36f employee change after submit rejected", S36f_save.get("_error"), S36f_save.get("_server_messages"))
+		S36f_doc = get_resource(client.base, client.auth, "Custody", S36f_c)
+		S36f_doc["currency"] = "USD"
+		S36f_save = client.save_doc(S36f_doc)
+		ok("S36f currency change after submit rejected", S36f_save.get("_error"), S36f_save.get("_server_messages"))
+		S36f_doc = get_resource(client.base, client.auth, "Custody", S36f_c)
+		S36f_doc["custody_account"] = alternate_custody_account
+		S36f_save = client.save_doc(S36f_doc)
+		ok("S36f custody account change after submit rejected", S36f_save.get("_error"), S36f_save.get("_server_messages"))
+		ok("S36f custody unchanged after rejected edits",
+			get_resource(client.base, client.auth, "Custody", S36f_c).get("employee") == employee, "")
+		client.action("Custody", S36f_c, "delete_with_dependents")
+
+	print("-- S36g: Supplier referenced as a settlement party cannot be deleted --")
+	S36g_sup = client.insert({"doctype": "Supplier", "supplier_name": "TEST Supplier Guard 36g",
+		"supplier_group": "Services", "supplier_type": "Company"})
+	ok("S36g guard supplier created", not S36g_sup.get("_error"), S36g_sup.get("_server_messages"))
+	S36g_sup = S36g_sup.get("message")
+	if S36g_sup:
+		created["Supplier"].append(S36g_sup)
+		S36g_c = funded_custody("Permanent", 1000)
+		S36g_sett = client.insert({"doctype": "Custody Settlement", "custody": S36g_c, "company": company,
+			"posting_date": "2026-08-12", "currency": "EGP",
+			"items": [{"account": expense_account, "party_type": "Supplier", "party": S36g_sup,
+				"debit": 100, "personal_amount": 0, "cost_center": "Main - A"}]})
+		created["Settlement"].append(S36g_sett.get("message"))
+		ok("S36g supplier-party settlement submitted",
+			not client.submit("Custody Settlement", S36g_sett.get("message")).get("_error"),
+			S36g_sett.get("_server_messages"))
+		S36g_del = client.delete("Supplier", S36g_sup)
+		ok("S36g supplier delete rejected while settlement references it",
+			S36g_del.get("_error"), S36g_del.get("_server_messages"))
+		S36g_force = client.call("frappe.client.delete", doctype="Supplier", name=S36g_sup, force=1)
+		ok("S36g supplier force-delete rejected by guard",
+			S36g_force.get("_error"), S36g_force.get("_server_messages"))
+		client.action("Custody", S36g_c, "delete_with_dependents")
+		ok("S36g custody removed", get_resource(client.base, client.auth, "Custody", S36g_c).get("_error"), "")
+		S36g_del2 = client.delete("Supplier", S36g_sup)
+		ok("S36g supplier deletable after settlement removed",
+			not S36g_del2.get("_error"), S36g_del2.get("_server_messages"))
+		if not S36g_del2.get("_error"):
+			created["Supplier"].remove(S36g_sup)
+
+	# ---------------------------------------------------------------- S37 (Phase 3.5)
+	print("\n== S37: custody action authorization (Phase 3.5) ==")
+
+	def api_user(tag, *roles):
+		"""Create an enabled API user with the given roles; returns (Client, result)."""
+		email = f"custody.{tag}@example.com"
+		gone = client.get_value("User", email, "name")
+		if gone.get("message"):
+			client.call("frappe.client.delete", doctype="User", name=email, force=1)
+		res = client.insert({"doctype": "User", "email": email, "first_name": f"TEST {tag}",
+			"enabled": 1, "send_welcome_email": 0, "roles": [{"role": r} for r in roles]})
+		if res.get("_error"):
+			return None, res
+		created["User"].append(email)
+		keys = client.call("frappe.core.doctype.user.user.generate_keys", user=email)
+		if keys.get("_error"):
+			return None, keys
+		return Client(client.base, keys["message"]["api_key"], keys["message"]["api_secret"]), keys
+
+	print("-- S37a: Custody User - draft/create only, financial actions rejected --")
+	S37a_cu, S37a_ku = api_user("user", "Custody User")
+	ok("S37a custody user created", S37a_cu is not None, S37a_ku)
+	if S37a_cu:
+		S37a_req = S37a_cu.insert({"doctype": "Custody Request", "employee": employee, "company": company,
+			"custody_type": "Temporary", "purpose": "TEST auth", "currency": "EGP",
+			"requested_amount": 100, "requested_date": "2026-08-21", "expected_return_date": "2026-08-31"})
+		ok("S37a custody user can create a request", not S37a_req.get("_error"), S37a_req.get("_server_messages"))
+		if not S37a_req.get("_error"):
+			created["Request"].append(S37a_req.get("message"))
+			S37a_rsub = S37a_cu.submit("Custody Request", S37a_req.get("message"))
+			ok("S37a custody user can submit a request", not S37a_rsub.get("_error"), S37a_rsub.get("_server_messages"))
+			S37a_appr = S37a_cu.action("Custody Request", S37a_req.get("message"), "approve")
+			ok("S37a custody user cannot approve a request", S37a_appr.get("_error"), S37a_appr.get("_server_messages"))
+			ok("S37a request stays Pending Approval",
+				get_resource(client.base, client.auth, "Custody Request", S37a_req.get("message")).get("status") == "Pending Approval",
+				"")
+			client.cancel("Custody Request", S37a_req.get("message"))
+			client.delete("Custody Request", S37a_req.get("message"))
+			created["Request"].remove(S37a_req.get("message"))
+		S37a_req2 = client.insert({"doctype": "Custody Request", "employee": employee, "company": company,
+			"custody_type": "Temporary", "purpose": "TEST auth", "currency": "EGP",
+			"requested_amount": 100, "requested_date": "2026-08-21", "expected_return_date": "2026-08-31"})
+		S37a_rn2 = S37a_req2.get("message")
+		created["Request"].append(S37a_rn2)
+		client.submit("Custody Request", S37a_rn2)
+		client.action("Custody Request", S37a_rn2, "approve")
+		S37a_c = client.action("Custody Request", S37a_rn2, "create_custody").get("message")
+		created["Custody"].append(S37a_c)
+		ok("S37a custody created", bool(S37a_c), "")
+		S37a_csub = S37a_cu.submit("Custody", S37a_c)
+		ok("S37a custody user can submit a custody", not S37a_csub.get("_error"), S37a_csub.get("_server_messages"))
+		S37a_fund = S37a_cu.action("Custody", S37a_c, "fund_custody", payment_account=payment_account, posting_date="2026-08-21")
+		ok("S37a custody user cannot fund a custody", S37a_fund.get("_error"), S37a_fund.get("_server_messages"))
+		ok("S37a custody stays Awaiting Funding after rejected fund",
+			get_resource(client.base, client.auth, "Custody", S37a_c).get("status") == "Awaiting Funding", "")
+		ok("S37a no funding PE after rejected fund",
+			not get_resource(client.base, client.auth, "Custody", S37a_c).get("funding_payment_entry"), "")
+		client.action("Custody", S37a_c, "fund_custody", payment_account=payment_account, posting_date="2026-08-21")
+		S37a_rep = client.insert({"doctype": "Custody Replenishment", "custody": S37a_c, "company": company,
+			"replenishment_date": "2026-08-22", "amount": 50, "payment_account": payment_account, "currency": "EGP"})
+		created["Replenishment"].append(S37a_rep.get("message"))
+		S37a_bal = flt(get_resource(client.base, client.auth, "Custody", S37a_c).get("balance"))
+		S37a_repsub = S37a_cu.submit("Custody Replenishment", S37a_rep.get("message"))
+		ok("S37a custody user cannot submit a replenishment", S37a_repsub.get("_error"), S37a_repsub.get("_server_messages"))
+		ok("S37a rejected replenishment stays draft",
+			flt(get_resource(client.base, client.auth, "Custody Replenishment", S37a_rep.get("message")).get("docstatus")) == 0, "")
+		ok("S37a rejected replenishment has no PE",
+			not get_resource(client.base, client.auth, "Custody Replenishment", S37a_rep.get("message")).get("payment_entry"), "")
+		ok("S37a custody balance unchanged after rejected replenishment",
+			flt(get_resource(client.base, client.auth, "Custody", S37a_c).get("balance")) == S37a_bal, "")
+		S37a_close = S37a_cu.action("Custody", S37a_c, "close")
+		ok("S37a custody user cannot close a custody", S37a_close.get("_error"), S37a_close.get("_server_messages"))
+		ok("S37a custody not closed after rejected close",
+			get_resource(client.base, client.auth, "Custody", S37a_c).get("status") != "Closed", "")
+		S37a_del = S37a_cu.action("Custody", S37a_c, "delete_with_dependents")
+		ok("S37a custody user cannot cancel/delete a custody", S37a_del.get("_error"), S37a_del.get("_server_messages"))
+		ok("S37a custody still exists after rejected delete",
+			not get_resource(client.base, client.auth, "Custody", S37a_c).get("_error"), "")
+
+	print("-- S37b: Accounts User - fund/replenish/return/reimburse/transfer allowed; close/cancel rejected --")
+	S37b_au, S37b_ku = api_user("acctuser", "Accounts User")
+	ok("S37b accounts user created", S37b_au is not None, S37b_ku)
+	if S37b_au:
+		S37b_a = make_custody("Permanent", 1000)
+		client.submit("Custody", S37b_a)
+		S37b_fund = S37b_au.action("Custody", S37b_a, "fund_custody", payment_account=payment_account, posting_date="2026-08-21")
+		ok("S37b accounts user can fund a custody", not S37b_fund.get("_error"), S37b_fund.get("_server_messages"))
+		ok("S37b custody Active after accounts-user fund",
+			get_resource(client.base, client.auth, "Custody", S37b_a).get("status") == "Active", "")
+		S37b_b = make_custody("Permanent", 1000)
+		client.submit("Custody", S37b_b)
+		client.action("Custody", S37b_b, "fund_custody", payment_account=payment_account, posting_date="2026-08-21")
+		S37b_rep = client.insert({"doctype": "Custody Replenishment", "custody": S37b_a, "company": company,
+			"replenishment_date": "2026-08-22", "amount": 50, "payment_account": payment_account, "currency": "EGP"})
+		created["Replenishment"].append(S37b_rep.get("message"))
+		S37b_repsub = S37b_au.submit("Custody Replenishment", S37b_rep.get("message"))
+		ok("S37b accounts user can submit a replenishment", not S37b_repsub.get("_error"), S37b_repsub.get("_server_messages"))
+		ok("S37b replenishment PE created",
+			bool(get_resource(client.base, client.auth, "Custody Replenishment", S37b_rep.get("message")).get("payment_entry")), "")
+		ok("S37b balance up after accounts-user replenishment",
+			flt(get_resource(client.base, client.auth, "Custody", S37b_a).get("balance")) == 1050, "")
+		S37b_ret = client.insert({"doctype": "Custody Return", "custody": S37b_a, "company": company,
+			"return_date": "2026-08-22", "amount": 100, "return_to_account": payment_account, "currency": "EGP"})
+		created["Return"].append(S37b_ret.get("message"))
+		S37b_retsub = S37b_au.submit("Custody Return", S37b_ret.get("message"))
+		ok("S37b accounts user can submit a return", not S37b_retsub.get("_error"), S37b_retsub.get("_server_messages"))
+		ok("S37b balance down after accounts-user return",
+			flt(get_resource(client.base, client.auth, "Custody", S37b_a).get("balance")) == 950, "")
+		S37b_tr = client.insert({"doctype": "Custody Transfer", "company": company,
+			"posting_date": "2026-08-22", "source_custody": S37b_b, "destination_custody": S37b_a, "amount": 100})
+		created["Transfer"].append(S37b_tr.get("message"))
+		S37b_trsub = S37b_au.submit("Custody Transfer", S37b_tr.get("message"))
+		ok("S37b accounts user can submit a transfer", not S37b_trsub.get("_error"), S37b_trsub.get("_server_messages"))
+		ok("S37b transfer moved funds",
+			flt(get_resource(client.base, client.auth, "Custody", S37b_a).get("balance")) == 1050, "")
+		S37b_sett = client.insert({"doctype": "Custody Settlement", "custody": S37b_a, "company": company,
+			"posting_date": "2026-08-22", "currency": "EGP",
+			"items": [{"account": expense_account, "debit": 100, "personal_amount": 100, "cost_center": "Main - A"}]})
+		created["Settlement"].append(S37b_sett.get("message"))
+		ok("S37b personal settlement submitted",
+			not client.submit("Custody Settlement", S37b_sett.get("message")).get("_error"),
+			S37b_sett.get("_server_messages"))
+		S37b_reim = client.insert({"doctype": "Custody Reimbursement", "custody": S37b_a, "company": company,
+			"reimbursement_date": "2026-08-22", "amount": 100, "payment_account": payment_account, "currency": "EGP"})
+		created["Reimbursement"].append(S37b_reim.get("message"))
+		S37b_reimsub = S37b_au.submit("Custody Reimbursement", S37b_reim.get("message"))
+		ok("S37b accounts user can submit a reimbursement", not S37b_reimsub.get("_error"), S37b_reimsub.get("_server_messages"))
+		ok("S37b reimbursement PE created",
+			bool(get_resource(client.base, client.auth, "Custody Reimbursement", S37b_reim.get("message")).get("payment_entry")), "")
+		S37b_close = S37b_au.action("Custody", S37b_a, "close")
+		ok("S37b accounts user cannot close a custody", S37b_close.get("_error"), S37b_close.get("_server_messages"))
+		ok("S37b custody not closed after rejected close",
+			get_resource(client.base, client.auth, "Custody", S37b_a).get("status") != "Closed", "")
+		S37b_del = S37b_au.action("Custody", S37b_a, "delete_with_dependents")
+		ok("S37b accounts user cannot cancel/delete a custody", S37b_del.get("_error"), S37b_del.get("_server_messages"))
+		ok("S37b custody still exists after rejected delete",
+			not get_resource(client.base, client.auth, "Custody", S37b_a).get("_error"), "")
+
+	print("-- S37c: Accounts Manager - full access incl. close and cancel --")
+	S37c_am, S37c_km = api_user("acctmgr", "Accounts Manager")
+	ok("S37c accounts manager created", S37c_am is not None, S37c_km)
+	if S37c_am:
+		S37c_c = make_custody("Permanent", 100)
+		client.submit("Custody", S37c_c)
+		S37c_fund = S37c_am.action("Custody", S37c_c, "fund_custody", payment_account=payment_account, posting_date="2026-08-21")
+		ok("S37c accounts manager can fund a custody", not S37c_fund.get("_error"), S37c_fund.get("_server_messages"))
+		S37c_ret = client.insert({"doctype": "Custody Return", "custody": S37c_c, "company": company,
+			"return_date": "2026-08-22", "amount": 100, "return_to_account": payment_account, "currency": "EGP"})
+		created["Return"].append(S37c_ret.get("message"))
+		ok("S37c accounts manager can submit a return", not S37c_am.submit("Custody Return", S37c_ret.get("message")).get("_error"), "")
+		ok("S37c balance zero before close",
+			flt(get_resource(client.base, client.auth, "Custody", S37c_c).get("balance")) == 0, "")
+		S37c_close = S37c_am.action("Custody", S37c_c, "close")
+		ok("S37c accounts manager can close a custody", not S37c_close.get("_error"), S37c_close.get("_server_messages"))
+		ok("S37c custody Closed", get_resource(client.base, client.auth, "Custody", S37c_c).get("status") == "Closed", "")
+		S37c_cancel = S37c_am.cancel("Custody", S37c_c)
+		ok("S37c accounts manager can cancel a custody", not S37c_cancel.get("_error"), S37c_cancel.get("_server_messages"))
+		ok("S37c custody cancelled",
+			get_resource(client.base, client.auth, "Custody", S37c_c).get("status") == "Cancelled", "")
+		ok("S37c accounts manager cannot delete a custody (no delete perm)",
+			S37c_am.action("Custody", S37c_c, "delete_with_dependents").get("_error"), "")
+		client.action("Custody", S37c_c, "delete_with_dependents")
+		ok("S37c custody deleted by admin", get_resource(client.base, client.auth, "Custody", S37c_c).get("_error"), "")
+		created["Custody"].remove(S37c_c)
+
+	print("-- S37d: Custody Approver - request approval only --")
+	S37d_ca, S37d_ka = api_user("approver", "Custody Approver")
+	ok("S37d custody approver created", S37d_ca is not None, S37d_ka)
+	if S37d_ca:
+		S37d_req = client.insert({"doctype": "Custody Request", "employee": employee, "company": company,
+			"custody_type": "Temporary", "purpose": "TEST auth", "currency": "EGP",
+			"requested_amount": 100, "requested_date": "2026-08-21", "expected_return_date": "2026-08-31"})
+		S37d_rn = S37d_req.get("message")
+		created["Request"].append(S37d_rn)
+		client.submit("Custody Request", S37d_rn)
+		S37d_appr = S37d_ca.action("Custody Request", S37d_rn, "approve")
+		ok("S37d custody approver can approve a request", not S37d_appr.get("_error"), S37d_appr.get("_server_messages"))
+		ok("S37d request Approved",
+			get_resource(client.base, client.auth, "Custody Request", S37d_rn).get("status") == "Approved", "")
+		S37d_c = client.action("Custody Request", S37d_rn, "create_custody").get("message")
+		created["Custody"].append(S37d_c)
+		client.submit("Custody", S37d_c)
+		S37d_fund = S37d_ca.action("Custody", S37d_c, "fund_custody", payment_account=payment_account, posting_date="2026-08-21")
+		ok("S37d custody approver cannot fund a custody", S37d_fund.get("_error"), S37d_fund.get("_server_messages"))
+		ok("S37d custody stays Awaiting Funding after rejected fund",
+			get_resource(client.base, client.auth, "Custody", S37d_c).get("status") == "Awaiting Funding", "")
+		S37d_del = S37d_ca.action("Custody", S37d_c, "delete_with_dependents")
+		ok("S37d custody approver cannot cancel/delete a custody", S37d_del.get("_error"), S37d_del.get("_server_messages"))
+		ok("S37d custody still exists after rejected delete",
+			not get_resource(client.base, client.auth, "Custody", S37d_c).get("_error"), "")
+		S37d_req2 = client.insert({"doctype": "Custody Request", "employee": employee, "company": company,
+			"custody_type": "Temporary", "purpose": "TEST auth", "currency": "EGP",
+			"requested_amount": 100, "requested_date": "2026-08-21", "expected_return_date": "2026-08-31"})
+		S37d_rn2 = S37d_req2.get("message")
+		created["Request"].append(S37d_rn2)
+		client.submit("Custody Request", S37d_rn2)
+		S37d_rej = S37d_ca.action("Custody Request", S37d_rn2, "reject", reason="TEST reject")
+		ok("S37d custody approver can reject a request", not S37d_rej.get("_error"), S37d_rej.get("_server_messages"))
+		ok("S37d request Rejected",
+			get_resource(client.base, client.auth, "Custody Request", S37d_rn2).get("status") == "Rejected", "")
+		client.action("Custody", S37d_c, "delete_with_dependents")
+		client.cancel("Custody Request", S37d_rn)
+		client.delete("Custody Request", S37d_rn)
+		created["Request"].remove(S37d_rn)
+		client.cancel("Custody Request", S37d_rn2)
+		client.delete("Custody Request", S37d_rn2)
+		created["Request"].remove(S37d_rn2)
+
+	print("-- S37e: user without custody roles - financial actions rejected --")
+	S37e_ux, S37e_kx = api_user("nobody")
+	ok("S37e unprivileged user created", S37e_ux is not None, S37e_kx)
+	if S37e_ux:
+		S37e_c = make_custody("Permanent", 100)
+		client.submit("Custody", S37e_c)
+		S37e_fund = S37e_ux.action("Custody", S37e_c, "fund_custody", payment_account=payment_account, posting_date="2026-08-21")
+		ok("S37e unprivileged user cannot fund", S37e_fund.get("_error"), S37e_fund.get("_server_messages"))
+		ok("S37e custody unchanged after rejected fund",
+			get_resource(client.base, client.auth, "Custody", S37e_c).get("status") == "Awaiting Funding"
+			and not get_resource(client.base, client.auth, "Custody", S37e_c).get("funding_payment_entry"), "")
+		S37e_close = S37e_ux.action("Custody", S37e_c, "close")
+		ok("S37e unprivileged user cannot close", S37e_close.get("_error"), S37e_close.get("_server_messages"))
+		S37e_del = S37e_ux.action("Custody", S37e_c, "delete_with_dependents")
+		ok("S37e unprivileged user cannot cancel/delete", S37e_del.get("_error"), S37e_del.get("_server_messages"))
+		ok("S37e custody still exists", not get_resource(client.base, client.auth, "Custody", S37e_c).get("_error"), "")
+
+	# ---------------------------------------------------------------- S38 (Step 1)
+	print("\n== S38: settlement validation hardening (Step 1) ==")
+
+	# S38a: Prohibited settlement accounts rejected
+	print("-- S38a: Prohibited settlement accounts rejected --")
+	S38a_c = make_custody("Temporary", 200)
+	client.submit("Custody", S38a_c)
+	client.action("Custody", S38a_c, "fund_custody", payment_account=payment_account, posting_date="2026-08-22")
+	# 1. Direct settlement to Cash/Bank account blocked
+	S38a_bank = client.insert({"doctype": "Custody Settlement", "custody": S38a_c, "company": company,
+		"posting_date": "2026-08-22", "currency": "EGP",
+		"items": [{"account": payment_account, "debit": 50, "personal_amount": 0, "cost_center": "Main - A"}]})
+	ok("S38a direct settlement to cash/bank rejected", S38a_bank.get("_error"), S38a_bank.get("_server_messages"))
+	# 2. Direct settlement to own custody account blocked
+	S38a_self = client.insert({"doctype": "Custody Settlement", "custody": S38a_c, "company": company,
+		"posting_date": "2026-08-22", "currency": "EGP",
+		"items": [{"account": custody_account, "debit": 50, "personal_amount": 0, "cost_center": "Main - A"}]})
+	ok("S38a direct settlement to own custody account rejected", S38a_self.get("_error"), S38a_self.get("_server_messages"))
+
+	# S38b: Direct non-referenced Asset account settlement allowed
+	print("-- S38b: Direct non-referenced Asset account settlement allowed --")
+	if fixed_asset_account:
+		S38b_sett = client.insert({"doctype": "Custody Settlement", "custody": S38a_c, "company": company,
+			"posting_date": "2026-08-22", "currency": "EGP",
+			"items": [{"account": fixed_asset_account, "debit": 50, "personal_amount": 0, "cost_center": "Main - A"}]})
+		created["Settlement"].append(S38b_sett.get("message"))
+		S38b_sub = client.submit("Custody Settlement", S38b_sett.get("message"))
+		ok("S38b direct asset settlement submitted", not S38b_sub.get("_error"), S38b_sub.get("_server_messages"))
+		gl38b = gl_rows_full(client, "Custody Settlement", S38b_sett.get("message"))
+		net38b = gl_net(gl38b)
+		ok("S38b GL debits asset account 50", flt(net38b.get(fixed_asset_account)) == 50, str(net38b))
+		ok("S38b GL credits custody account 50", flt(net38b.get(custody_account)) == -50, str(net38b))
+		ok("S38b balance down to 150", flt(get_resource(client.base, client.auth, "Custody", S38a_c).get("balance")) == 150, "")
+
+	# S38c: Company-wide duplicate reference protection across allocations
+	print("-- S38c: Company-wide duplicate reference protection across allocations --")
+	S38c_c1 = make_custody("Temporary", 200)
+	client.submit("Custody", S38c_c1)
+	client.action("Custody", S38c_c1, "fund_custody", payment_account=payment_account, posting_date="2026-08-22")
+	S38c_c2 = make_custody("Temporary", 200)
+	client.submit("Custody", S38c_c2)
+	client.action("Custody", S38c_c2, "fund_custody", payment_account=payment_account, posting_date="2026-08-22")
+	S38c_pi = new_pi(100)
+	created["PI"].append(S38c_pi.get("message"))
+	client.submit("Purchase Invoice", S38c_pi.get("message"))
+	S38c_pi_doc = get_resource(client.base, client.auth, "Purchase Invoice", S38c_pi.get("message"))
+	# Settle PI via multi-custody allocation: C1 primary (60) + C2 allocation (40)
+	S38c_sett1 = client.insert({"doctype": "Custody Settlement", "custody": S38c_c1, "company": company,
+		"posting_date": "2026-08-22", "currency": "EGP",
+		"items": [{"account": S38c_pi_doc.get("credit_to"), "reference_doctype": "Purchase Invoice",
+			"reference_name": S38c_pi.get("message"), "debit": 100, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [
+			{"custody": S38c_c1, "amount": 60},
+			{"custody": S38c_c2, "amount": 40},
+		]})
+	created["Settlement"].append(S38c_sett1.get("message"))
+	ok("S38c multi-custody settlement submitted", not client.submit("Custody Settlement", S38c_sett1.get("message")).get("_error"), "")
+	ok("S38c PI outstanding 0", flt(get_resource(client.base, client.auth, "Purchase Invoice", S38c_pi.get("message")).get("outstanding_amount")) == 0, "")
+	# Attempt to settle the same PI again from C2 (which was secondary allocation in sett1)
+	S38c_sett2 = client.insert({"doctype": "Custody Settlement", "custody": S38c_c2, "company": company,
+		"posting_date": "2026-08-22", "currency": "EGP",
+		"items": [{"account": S38c_pi_doc.get("credit_to"), "reference_doctype": "Purchase Invoice",
+			"reference_name": S38c_pi.get("message"), "debit": 10, "personal_amount": 0, "cost_center": "Main - A"}]})
+	ok("S38c duplicate PI settlement from secondary allocation custody rejected", S38c_sett2.get("_error"), S38c_sett2.get("_server_messages"))
+
+	# S38d: Foreign currency reference document rejected (D-3 single currency enforcement)
+	print("-- S38d: Foreign currency reference document rejected --")
+	S38d_pi = client.insert({"doctype": "Purchase Invoice", "supplier": supplier, "company": company,
+		"posting_date": "2026-08-22", "due_date": "2026-08-30", "currency": "USD", "conversion_rate": 50,
+		"cost_center": "Main - A", "credit_to": employee_payable,
+		"items": [{"item_code": item_code, "qty": 1, "rate": 10, "cost_center": "Main - A",
+				   "expense_account": expense_account}]})
+	if not S38d_pi.get("_error"):
+		created["PI"].append(S38d_pi.get("message"))
+		client.submit("Purchase Invoice", S38d_pi.get("message"))
+		S38d_sett = client.insert({"doctype": "Custody Settlement", "custody": S38a_c, "company": company,
+			"posting_date": "2026-08-22", "currency": "EGP",
+			"items": [{"account": employee_payable, "reference_doctype": "Purchase Invoice",
+				"reference_name": S38d_pi.get("message"), "debit": 10, "personal_amount": 0, "cost_center": "Main - A"}]})
+		ok("S38d foreign currency reference settlement rejected", S38d_sett.get("_error"), S38d_sett.get("_server_messages"))
+
 	# ---- cleanup ----
 	if not args.keep:
 		print("\n== Cleanup ==")
 		for c in list(created["Custody"]):
 			client.action("Custody", c, "delete_with_dependents")
+		for a in created["Account"]:
+			client.delete("Account", a)
+		for cc in created["CostCenter"]:
+			client.delete("Cost Center", cc)
 		for r in reversed(created["Request"]):
 			client.delete("Custody Request", r)
 		for p in created["PI"]:
@@ -1879,6 +2421,8 @@ def main():
 			client.delete("Supplier", s)
 		for e in created["Employee"]:
 			client.delete("Employee", e)
+		for u in created["User"]:
+			client.call("frappe.client.delete", doctype="User", name=u, force=1)
 
 	print(f"\n==== {PASS} passed, {FAIL} failed ====")
 	if FAILURES:

@@ -420,10 +420,13 @@ def validate_party(party_type, party, company):
 		frappe.throw(_("Party Type {0} is not valid.").format(frappe.bold(party_type)))
 	if not frappe.db.exists(party_type, party):
 		frappe.throw(_("{0} {1} does not exist.").format(frappe.bold(party_type), frappe.bold(party)))
-	# A Customer / Supplier must belong to the same company group
-	party_company = frappe.db.get_value(party_type, party, "company")
-	if party_company and party_company != company:
-		frappe.throw(_("{0} {1} belongs to Company {2}.").format(frappe.bold(party_type), frappe.bold(party), frappe.bold(party_company)))
+	# A party with a company field must belong to the same company. Supplier /
+	# Customer have no company field (they are company-agnostic), so only
+	# compare when the doctype actually defines one.
+	if frappe.get_meta(party_type).has_field("company"):
+		party_company = frappe.db.get_value(party_type, party, "company")
+		if party_company and party_company != company:
+			frappe.throw(_("{0} {1} belongs to Company {2}.").format(frappe.bold(party_type), frappe.bold(party), frappe.bold(party_company)))
 
 
 def get_reference_meta(reference_doctype):
@@ -479,10 +482,14 @@ def validate_reference(doc, item):
 	reference_name = item.reference_name
 	meta = get_reference_meta(reference_doctype)
 
+	ref_fields = ["docstatus", "company", meta["party_field"], meta["account_field"]]
+	if frappe.get_meta(reference_doctype).has_field("currency"):
+		ref_fields.append("currency")
+
 	ref = frappe.db.get_value(
 		reference_doctype,
 		reference_name,
-		["docstatus", "company", meta["party_field"], meta["account_field"]],
+		ref_fields,
 		as_dict=True,
 	)
 	if not ref:
@@ -494,6 +501,17 @@ def validate_reference(doc, item):
 			_("Row {0}: {1} {2} belongs to Company {3}, not {4}.").format(
 				item.idx, reference_doctype, reference_name, frappe.bold(ref.company), frappe.bold(doc.company)
 			)
+		)
+
+	# Reference currency guard (D-3 single-currency enforcement)
+	company_currency = get_company_currency(doc.company)
+	ref_currency = ref.get("currency")
+	if ref_currency and ref_currency != company_currency:
+		frappe.throw(
+			_(
+				"Row {0}: {1} {2} currency ({3}) does not match Company currency ({4}). "
+				"Multi-currency settlement is not supported in V2."
+			).format(item.idx, reference_doctype, reference_name, ref_currency, company_currency)
 		)
 
 	# Party match
@@ -530,14 +548,18 @@ def validate_reference(doc, item):
 			)
 		)
 
-	# Duplicate settlement protection (server side)
-	if doc.docstatus == 0 and reference_doctype == "Purchase Invoice":
+	# Duplicate settlement protection (server side) across all settlements in the company
+	if doc.docstatus == 0 and reference_doctype in SUPPORTED_REFERENCE_DOCTYPES:
 		already = frappe.db.sql(
-			"""select ifnull(sum(debit), 0) from `tabCustody Settlement Item`
-			where reference_doctype = %s and reference_name = %s
-			and parent in (select name from `tabCustody Settlement`
-				where custody = %s and docstatus = 1 and name != %s)""",
-			(reference_doctype, reference_name, doc.custody, doc.name or ""),
+			"""select ifnull(sum(item.debit), 0)
+			from `tabCustody Settlement Item` item
+			inner join `tabCustody Settlement` parent on parent.name = item.parent
+			where item.reference_doctype = %s
+			  and item.reference_name = %s
+			  and parent.company = %s
+			  and parent.docstatus = 1
+			  and parent.name != %s""",
+			(reference_doctype, reference_name, doc.company, doc.name or ""),
 		)[0][0]
 		if flt(already) + flt(item.debit) > outstanding:
 			frappe.throw(

@@ -6,7 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
-APPROVER_ROLES = ("Custody Approver", "Accounts Manager", "System Manager")
+from factory_customizations.accounting.authorization import require_custody_roles
 
 
 class CustodyRequest(Document):
@@ -69,14 +69,7 @@ class CustodyRequest(Document):
 		)
 
 	def _require_approver(self):
-		roles = set(frappe.get_roles())
-		if not roles.intersection(APPROVER_ROLES):
-			frappe.throw(
-				_("Only users with one of the roles {0} can approve/reject custody requests.").format(
-					", ".join(APPROVER_ROLES)
-				),
-				title=_("Permission Error"),
-			)
+		require_custody_roles("approve", self)
 
 	# ------------------------------------------------------------------
 	# Issue
