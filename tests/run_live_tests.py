@@ -2583,6 +2583,51 @@ def main():
 	cur_settings["allow_cross_employee_transfer"] = 0
 	client.save_doc(cur_settings)
 
+	# ---------------------------------------------------------------- S40 (Step 3)
+	print("\n== S40: Core Financial Reporting (Step 3) ==")
+
+	# S40a: Custody Ledger report
+	print("-- S40a: Custody Ledger report --")
+	S40a_rep = client.call("frappe.desk.query_report.run", report_name="Custody Ledger",
+		filters=json.dumps({"company": company, "custody": S39_src}))
+	ok("S40a Custody Ledger report executed", not S40a_rep.get("_error"), S40a_rep.get("_server_messages"))
+	S40a_cols = [c.get("fieldname") for c in (S40a_rep.get("message", {}).get("columns") or [])]
+	ok("S40a Custody Ledger has required columns",
+		all(f in S40a_cols for f in ("posting_date", "custody", "voucher_type", "debit", "credit", "balance")),
+		str(S40a_cols))
+	S40a_data = S40a_rep.get("message", {}).get("result") or []
+	ok("S40a Custody Ledger returned ledger rows", len(S40a_data) >= 1, str(S40a_data))
+
+	# S40b: Employee Statement report
+	print("-- S40b: Employee Statement report --")
+	S40b_rep = client.call("frappe.desk.query_report.run", report_name="Employee Statement",
+		filters=json.dumps({"company": company, "employee": employee}))
+	ok("S40b Employee Statement report executed", not S40b_rep.get("_error"), S40b_rep.get("_server_messages"))
+	S40b_cols = [c.get("fieldname") for c in (S40b_rep.get("message", {}).get("columns") or [])]
+	ok("S40b Employee Statement has required columns",
+		all(f in S40b_cols for f in ("employee", "funded_amount", "settled_custody", "balance", "reimbursement_due")),
+		str(S40b_cols))
+
+	# S40c: Custody Aging report
+	print("-- S40c: Custody Aging report --")
+	S40c_rep = client.call("frappe.desk.query_report.run", report_name="Custody Aging",
+		filters=json.dumps({"company": company, "as_on_date": "2026-08-22"}))
+	ok("S40c Custody Aging report executed", not S40c_rep.get("_error"), S40c_rep.get("_server_messages"))
+	S40c_cols = [c.get("fieldname") for c in (S40c_rep.get("message", {}).get("columns") or [])]
+	ok("S40c Custody Aging has required columns",
+		all(f in S40c_cols for f in ("custody", "days_outstanding", "current_balance", "range_0_30", "overdue_status")),
+		str(S40c_cols))
+
+	# S40d: Reimbursement Outstanding report
+	print("-- S40d: Reimbursement Outstanding report --")
+	S40d_rep = client.call("frappe.desk.query_report.run", report_name="Reimbursement Outstanding",
+		filters=json.dumps({"company": company}))
+	ok("S40d Reimbursement Outstanding report executed", not S40d_rep.get("_error"), S40d_rep.get("_server_messages"))
+	S40d_cols = [c.get("fieldname") for c in (S40d_rep.get("message", {}).get("columns") or [])]
+	ok("S40d Reimbursement Outstanding has required columns",
+		all(f in S40d_cols for f in ("custody", "total_personal", "outstanding_reimbursement")),
+		str(S40d_cols))
+
 	# ---- cleanup ----
 	if not args.keep:
 		print("\n== Cleanup ==")
