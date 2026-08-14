@@ -2628,6 +2628,52 @@ def main():
 		all(f in S40d_cols for f in ("custody", "total_personal", "outstanding_reimbursement")),
 		str(S40d_cols))
 
+	# ---------------------------------------------------------------- S41 (Step 4)
+	print("\n== S41: Purchase Invoice Settlement Workflow & Multi-Company Isolation (Step 4) ==")
+
+	# S41a: make_settlement_from_purchase_invoice helper & workflow
+	print("-- S41a: make_settlement_from_purchase_invoice helper & workflow --")
+	S41_c = make_custody("Temporary", 500)
+	client.submit("Custody", S41_c)
+	client.action("Custody", S41_c, "fund_custody", payment_account=payment_account, posting_date="2026-08-22")
+
+	S41_pi = new_pi(150)
+	created["PI"].append(S41_pi.get("message"))
+	client.submit("Purchase Invoice", S41_pi.get("message"))
+	S41_pi_name = S41_pi.get("message")
+
+	# Call server helper to scaffold settlement
+	S41_scaffold = client.call(
+		"factory_customizations.custody.doctype.custody_settlement.custody_settlement.make_settlement_from_purchase_invoice",
+		purchase_invoice=S41_pi_name,
+		custody=S41_c,
+	)
+	ok("S41a scaffold helper executed", not S41_scaffold.get("_error"), S41_scaffold.get("_server_messages"))
+	S41_doc = S41_scaffold.get("message") or {}
+	ok("S41a scaffold pre-filled company and custody",
+		S41_doc.get("company") == company and S41_doc.get("custody") == S41_c, str(S41_doc))
+	S41_items = S41_doc.get("items") or []
+	ok("S41a scaffold pre-filled invoice reference and amount",
+		bool(S41_items) and S41_items[0].get("reference_name") == S41_pi_name and flt(S41_items[0].get("debit")) == 150,
+		str(S41_items))
+
+	# Insert and submit the scaffolded settlement
+	S41_sett = client.insert(S41_doc)
+	created["Settlement"].append(S41_sett.get("message"))
+	S41_sub = client.submit("Custody Settlement", S41_sett.get("message"))
+	ok("S41a scaffolded settlement submits successfully", not S41_sub.get("_error"), S41_sub.get("_server_messages"))
+	ok("S41a PI outstanding reduced to 0",
+		flt(get_resource(client.base, client.auth, "Purchase Invoice", S41_pi_name).get("outstanding_amount")) == 0, "")
+	ok("S41a custody balance reduced by 150",
+		flt(get_resource(client.base, client.auth, "Custody", S41_c).get("balance")) == 350, "")
+
+	# S41b: Multi-company isolation enforcement (missing company filter rejected)
+	print("-- S41b: Multi-company isolation enforcement on reports --")
+	for rep_name in ("Custody Ledger", "Employee Statement", "Custody Aging", "Reimbursement Outstanding"):
+		rep_fail = client.call("frappe.desk.query_report.run", report_name=rep_name, filters=json.dumps({}))
+		ok(f"S41b {rep_name} rejects execution without mandatory company filter",
+			rep_fail.get("_error"), rep_fail.get("_server_messages"))
+
 	# ---- cleanup ----
 	if not args.keep:
 		print("\n== Cleanup ==")

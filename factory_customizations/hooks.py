@@ -11,6 +11,10 @@ required_apps = ["erpnext"]
 # Includes in <head>
 # ------------------
 
+doctype_js = {
+	"Purchase Invoice": "public/js/purchase_invoice.js",
+}
+
 # Fixtures
 # --------
 # fixtures = [

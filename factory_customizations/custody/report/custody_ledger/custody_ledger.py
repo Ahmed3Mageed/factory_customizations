@@ -29,12 +29,12 @@ def get_columns():
 
 
 def get_data(filters):
-	conditions = ["c.docstatus = 1"]
-	query_params = {}
+	if not filters.get("company"):
+		frappe.throw(_("Company filter is mandatory."))
 
-	if filters.get("company"):
-		conditions.append("c.company = %(company)s")
-		query_params["company"] = filters["company"]
+	conditions = ["c.docstatus = 1"]
+	query_params = {"company": filters["company"]}
+	conditions.append("c.company = %(company)s")
 
 	if filters.get("custody"):
 		conditions.append("c.name = %(custody)s")

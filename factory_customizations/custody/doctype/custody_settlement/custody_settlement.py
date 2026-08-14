@@ -460,3 +460,44 @@ class CustodySettlement(AccountsController):
 			return _get_ref_outstanding(reference_doctype, reference_name)
 		except Exception:
 			return None
+
+
+@frappe.whitelist()
+def make_settlement_from_purchase_invoice(purchase_invoice, custody=None, amount=None):
+	"""Scaffold a draft Custody Settlement pre-filled from a submitted Purchase Invoice."""
+	pi = frappe.get_doc("Purchase Invoice", purchase_invoice)
+	if pi.docstatus != 1:
+		frappe.throw(_("Purchase Invoice {0} must be submitted.").format(purchase_invoice))
+	if flt(pi.outstanding_amount) <= 0:
+		frappe.throw(_("Purchase Invoice {0} has no outstanding balance.").format(purchase_invoice))
+
+	amount = flt(amount) if amount else flt(pi.outstanding_amount)
+	if amount > flt(pi.outstanding_amount):
+		frappe.throw(
+			_("Settlement amount {0} exceeds invoice outstanding amount {1}.").format(
+				amount, pi.outstanding_amount
+			)
+		)
+
+	settlement = frappe.new_doc("Custody Settlement")
+	settlement.company = pi.company
+	settlement.posting_date = frappe.utils.today()
+	if custody:
+		settlement.custody = custody
+
+	settlement.append(
+		"items",
+		{
+			"account": pi.credit_to,
+			"party_type": "Supplier",
+			"party": pi.supplier,
+			"reference_doctype": "Purchase Invoice",
+			"reference_name": pi.name,
+			"reference_outstanding": pi.outstanding_amount,
+			"debit": amount,
+			"personal_amount": 0,
+			"cost_center": pi.cost_center,
+			"project": pi.project,
+		},
+	)
+	return settlement
