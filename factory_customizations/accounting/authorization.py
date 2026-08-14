@@ -44,7 +44,7 @@ CUSTODY_ACTION_LABELS = {
 	"transfer": _("submit a custody transfer"),
 	"close": _("close a custody"),
 	"cancel": _("cancel a custody document"),
-	"approve": _("approve/reject a custody request"),
+	"approve": _("approve/reject a custody request or transfer"),
 }
 
 

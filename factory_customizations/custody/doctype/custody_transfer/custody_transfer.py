@@ -17,18 +17,130 @@ from factory_customizations.accounting.custody_accounting import (
 
 class CustodyTransfer(Document):
 	def validate(self):
+		if not self.status:
+			self.status = "Draft"
+		self.validate_approval_invalidation()
 		self.validate_date()
 		self.load_and_validate_custodies()
 		self.validate_amount()
 
+	def validate_approval_invalidation(self):
+		"""If an Approved draft transfer is materially modified prior to submission
+		(amount, custodies, date, company), invalidate the approval, reset status
+		back to Draft, and clear approval audit fields so fresh approval is required."""
+		if self.docstatus != 0:
+			return
+		before = self.get_doc_before_save()
+		if not before or before.get("status") != "Approved":
+			return
+
+		material_fields = (
+			"amount",
+			"source_custody",
+			"destination_custody",
+			"posting_date",
+			"company",
+		)
+		if any(self.get(f) != before.get(f) for f in material_fields):
+			self.status = "Draft"
+			self.approved_by = None
+			self.approved_on = None
+			self.approval_remark = None
+			frappe.msgprint(
+				_("Transfer approval has been invalidated due to material changes. Fresh approval is required before submission."),
+				alert=True,
+			)
+
+	# ------------------------------------------------------------------
+	# Approval workflow
+	# ------------------------------------------------------------------
+
+	@frappe.whitelist()
+	def approve(self, reason=None):
+		require_custody_roles("approve", self)
+		self._validate_maker_checker()
+		if self.docstatus != 0:
+			frappe.throw(_("Only a draft/pending transfer can be approved."))
+		if self.status not in ("Draft", "Pending Approval", "Rejected"):
+			frappe.throw(_("Only a Draft or Pending Approval transfer can be approved."))
+
+		self.db_set(
+			{
+				"status": "Approved",
+				"approved_by": frappe.session.user,
+				"approved_on": frappe.utils.today(),
+				"approval_remark": reason,
+			}
+		)
+		self.status = "Approved"
+		self.approved_by = frappe.session.user
+		self.approved_on = frappe.utils.today()
+		self.approval_remark = reason
+		frappe.msgprint(_("Custody Transfer {0} has been approved.").format(self.name), alert=True)
+		return True
+
+	@frappe.whitelist()
+	def reject(self, reason=None):
+		require_custody_roles("approve", self)
+		self._validate_maker_checker()
+		if self.docstatus != 0:
+			frappe.throw(_("Only a draft/pending transfer can be rejected."))
+		if self.status not in ("Draft", "Pending Approval"):
+			frappe.throw(_("Only a Draft or Pending Approval transfer can be rejected."))
+
+		self.db_set(
+			{
+				"status": "Rejected",
+				"approved_by": frappe.session.user,
+				"approved_on": frappe.utils.today(),
+				"approval_remark": reason or _("Rejected"),
+			}
+		)
+		self.status = "Rejected"
+		self.approved_by = frappe.session.user
+		self.approved_on = frappe.utils.today()
+		self.approval_remark = reason or _("Rejected")
+		frappe.msgprint(_("Custody Transfer {0} has been rejected.").format(self.name), alert=True)
+		return True
+
+	def _validate_maker_checker(self):
+		"""Maker-Checker guard: the creator (owner) cannot approve or reject their own transfer."""
+		if frappe.session.user == "Administrator":
+			return
+		if self.owner and frappe.session.user == self.owner:
+			frappe.throw(
+				_("Self-approval is not permitted: the creator of a transfer ({0}) cannot approve or reject it.").format(
+					frappe.bold(self.owner)
+				),
+				title=_("Maker-Checker Violation"),
+			)
+
+	# ------------------------------------------------------------------
+	# Submit / Cancel lifecycle
+	# ------------------------------------------------------------------
+
 	def before_submit(self):
 		require_custody_roles("transfer", self)
-		lock_custodies(self._involved_custodies())
 		self.load_and_validate_custodies()
+
+		# Transfer Approval enforcement (global setting OR cross-employee)
+		is_cross_employee = (self.source_employee != self.destination_employee)
+		require_setting = frappe.get_single_value("Custody Settings", "require_transfer_approval")
+		needs_approval = bool(require_setting) or is_cross_employee
+		if needs_approval and self.status != "Approved":
+			frappe.throw(
+				_("Custody Transfer {0} requires approval before submission (current status: {1}).").format(
+					self.name, self.status
+				)
+			)
+
+		lock_custodies(self._involved_custodies())
 		self.validate_amount()
 		self.validate_source_balance()
+		self.status = "Submitted"
 
 	def on_submit(self):
+		self.db_set("status", "Submitted")
 		if self.requires_journal_entry():
 			self.create_journal_entry()
 		self.add_history()
@@ -58,6 +170,7 @@ class CustodyTransfer(Document):
 				journal_entry.cancel()
 
 		self.remove_history()
+		self.db_set("status", "Cancelled")
 		self.update_custody_statuses()
 
 	def on_trash(self):

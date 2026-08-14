@@ -15,5 +15,34 @@ frappe.ui.form.on("Custody Transfer", {
 				);
 			}
 		}
+
+		if (frm.doc.docstatus === 0 && !frm.is_new()) {
+			if (frm.doc.status === "Pending Approval" || frm.doc.status === "Draft" || frm.doc.status === "Rejected") {
+				frm.add_custom_button(
+					__("Approve"),
+					function () {
+						frappe.prompt(
+							{ label: __("Approval Remark (optional)"), fieldname: "reason", fieldtype: "Data" },
+							function (values) {
+								frm.call("approve", { reason: values.reason }).then(() => frm.reload_doc());
+							}
+						);
+					},
+					__("Approval")
+				);
+				frm.add_custom_button(
+					__("Reject"),
+					function () {
+						frappe.prompt(
+							{ label: __("Rejection Reason"), fieldname: "reason", fieldtype: "Small Text" },
+							function (values) {
+								frm.call("reject", { reason: values.reason }).then(() => frm.reload_doc());
+							}
+						);
+					},
+					__("Approval")
+				);
+			}
+		}
 	},
 });

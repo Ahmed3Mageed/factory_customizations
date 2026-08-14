@@ -441,7 +441,7 @@ def main():
 	# Payment Ledger: a row for the settlement reduces the PI
 	ple = ple_rows(client, "Custody Settlement", sett_name)
 	ok("S3 PLE row exists for settlement", len(ple) >= 1, str(len(ple)))
-	pi_ple = [r for r in ple if r.get("against_voucher_type") == "Purchase Invoice"]
+	pi_ple = [r for r in ple if r.get("against_voucher_type") == "Purchase Invoice" and not r.get("delinked")]
 	ok("S3 PLE against_voucher_type=Purchase Invoice", bool(pi_ple), str(ple))
 	ok("S3 PLE against_voucher_no = PI name",
 		bool(pi_ple) and pi_ple[0].get("against_voucher_no") == pi.get("message"), str(pi_ple))
@@ -997,6 +997,7 @@ def main():
 	if t_cross.get("message"):
 		transfer_cross = t_cross.get("message")
 		created["Transfer"].append(transfer_cross)
+		client.action("Custody Transfer", transfer_cross, "approve", reason="Approved cross-employee")
 		cross_submit = client.submit("Custody Transfer", transfer_cross)
 		ok("S15 cross-employee transfer submits", not cross_submit.get("_error"), cross_submit.get("_server_messages"))
 		cross_doc = get_resource(client.base, client.auth, "Custody Transfer", transfer_cross)
@@ -2394,6 +2395,193 @@ def main():
 			"items": [{"account": employee_payable, "reference_doctype": "Purchase Invoice",
 				"reference_name": S38d_pi.get("message"), "debit": 10, "personal_amount": 0, "cost_center": "Main - A"}]})
 		ok("S38d foreign currency reference settlement rejected", S38d_sett.get("_error"), S38d_sett.get("_server_messages"))
+
+	# ---------------------------------------------------------------- S39 (Step 2)
+	print("\n== S39: transfer approval enforcement (Step 2) ==")
+
+	# Set up a Custody Approver user
+	S39_ca, S39_ka = api_user("trnapprover", "Custody Approver")
+	ok("S39 custody approver created", S39_ca is not None, S39_ka)
+
+	# S39a: Global require_transfer_approval setting enforces approval
+	print("-- S39a: Global require_transfer_approval setting blocks unapproved submit --")
+	cur_settings = get_resource(client.base, client.auth, "Custody Settings", "Custody Settings")
+	cur_settings["require_transfer_approval"] = 1
+	client.save_doc(cur_settings)
+
+	S39_src = make_custody("Temporary", 500)
+	client.submit("Custody", S39_src)
+	client.action("Custody", S39_src, "fund_custody", payment_account=payment_account, posting_date="2026-08-22")
+	S39_dst = make_custody("Temporary", 500)
+	client.submit("Custody", S39_dst)
+	client.action("Custody", S39_dst, "fund_custody", payment_account=payment_account, posting_date="2026-08-22")
+
+	S39a_tr = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-22", "source_custody": S39_src, "destination_custody": S39_dst, "amount": 100})
+	S39a_trn = S39a_tr.get("message")
+	created["Transfer"].append(S39a_trn)
+	ok("S39a transfer initial status Draft",
+		get_resource(client.base, client.auth, "Custody Transfer", S39a_trn).get("status") == "Draft", "")
+
+	# Attempt to submit unapproved transfer -> rejected
+	S39a_sub_fail = client.submit("Custody Transfer", S39a_trn)
+	ok("S39a unapproved transfer submit rejected", S39a_sub_fail.get("_error"), S39a_sub_fail.get("_server_messages"))
+	ok("S39a unapproved transfer remains draft",
+		flt(get_resource(client.base, client.auth, "Custody Transfer", S39a_trn).get("docstatus")) == 0, "")
+
+	# S39b: Approver approves transfer -> submit succeeds
+	print("-- S39b: Custody Approver approves transfer -> submit succeeds --")
+	S39b_appr = S39_ca.action("Custody Transfer", S39a_trn, "approve", reason="Approved for testing")
+	ok("S39b approver can approve transfer", not S39b_appr.get("_error"), S39b_appr.get("_server_messages"))
+	S39b_doc = get_resource(client.base, client.auth, "Custody Transfer", S39a_trn)
+	ok("S39b status is Approved", S39b_doc.get("status") == "Approved", S39b_doc.get("status"))
+	ok("S39b approved_by is approver", S39b_doc.get("approved_by") == "custody.trnapprover@example.com", S39b_doc.get("approved_by"))
+
+	# Now submit succeeds
+	S39b_sub = client.submit("Custody Transfer", S39a_trn)
+	ok("S39b approved transfer submits successfully", not S39b_sub.get("_error"), S39b_sub.get("_server_messages"))
+	ok("S39b transfer status is Submitted",
+		get_resource(client.base, client.auth, "Custody Transfer", S39a_trn).get("status") == "Submitted", "")
+	ok("S39b source balance reduced",
+		flt(get_resource(client.base, client.auth, "Custody", S39_src).get("balance")) == 400, "")
+	ok("S39b destination balance increased",
+		flt(get_resource(client.base, client.auth, "Custody", S39_dst).get("balance")) == 600, "")
+
+	# S39c: Rejection workflow
+	print("-- S39c: Rejection workflow --")
+	S39c_tr = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-22", "source_custody": S39_src, "destination_custody": S39_dst, "amount": 50})
+	S39c_trn = S39c_tr.get("message")
+	created["Transfer"].append(S39c_trn)
+	S39c_rej = S39_ca.action("Custody Transfer", S39c_trn, "reject", reason="Rejected for testing")
+	ok("S39c approver can reject transfer", not S39c_rej.get("_error"), S39c_rej.get("_server_messages"))
+	ok("S39c status is Rejected",
+		get_resource(client.base, client.auth, "Custody Transfer", S39c_trn).get("status") == "Rejected", "")
+	S39c_sub_fail = client.submit("Custody Transfer", S39c_trn)
+	ok("S39c rejected transfer cannot be submitted", S39c_sub_fail.get("_error"), S39c_sub_fail.get("_server_messages"))
+
+	# S39d: Cross-employee transfer always requires approval even when global setting is 0
+	print("-- S39d: Cross-employee transfer always requires approval --")
+	cur_settings = get_resource(client.base, client.auth, "Custody Settings", "Custody Settings")
+	cur_settings["require_transfer_approval"] = 0
+	cur_settings["allow_cross_employee_transfer"] = 1
+	client.save_doc(cur_settings)
+
+	S39_emp2 = client.insert({"doctype": "Employee", "first_name": "TEST CrossEmp S39", "company": company,
+		"date_of_joining": "2026-01-01", "date_of_birth": "1990-01-01", "gender": "Female", "status": "Active"})
+	S39_emp2_name = S39_emp2.get("message")
+	if S39_emp2_name:
+		created["Employee"].append(S39_emp2_name)
+		S39_req2 = client.insert({"doctype": "Custody Request", "employee": S39_emp2_name, "company": company,
+			"custody_type": "Temporary", "purpose": "TEST cross", "currency": "EGP",
+			"requested_amount": 500, "requested_date": "2026-08-01"})
+		S39_rn2 = S39_req2.get("message")
+		created["Request"].append(S39_rn2)
+		client.submit("Custody Request", S39_rn2)
+		client.action("Custody Request", S39_rn2, "approve")
+		S39_dst2 = client.action("Custody Request", S39_rn2, "create_custody").get("message")
+		created["Custody"].append(S39_dst2)
+		client.submit("Custody", S39_dst2)
+		client.action("Custody", S39_dst2, "fund_custody", payment_account=payment_account, posting_date="2026-08-22")
+
+		# Create cross-employee transfer (setting require_transfer_approval is 0, but cross-employee always requires approval)
+		S39d_tr = client.insert({"doctype": "Custody Transfer", "company": company,
+			"posting_date": "2026-08-22", "source_custody": S39_src, "destination_custody": S39_dst2, "amount": 50})
+		S39d_trn = S39d_tr.get("message")
+		created["Transfer"].append(S39d_trn)
+		S39d_sub_fail = client.submit("Custody Transfer", S39d_trn)
+		ok("S39d unapproved cross-employee transfer submit rejected",
+			S39d_sub_fail.get("_error"), S39d_sub_fail.get("_server_messages"))
+
+		# Approve and submit
+		S39d_appr = S39_ca.action("Custody Transfer", S39d_trn, "approve", reason="Cross-employee approved")
+		ok("S39d cross-employee transfer approved", not S39d_appr.get("_error"), S39d_appr.get("_server_messages"))
+		S39d_sub = client.submit("Custody Transfer", S39d_trn)
+		ok("S39d approved cross-employee transfer submits successfully", not S39d_sub.get("_error"), S39d_sub.get("_server_messages"))
+
+	# S39e: Same-employee transfer with setting=0 submits directly without approval
+	print("-- S39e: Same-employee transfer with setting=0 submits directly --")
+	S39e_tr = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-22", "source_custody": S39_src, "destination_custody": S39_dst, "amount": 25})
+	S39e_trn = S39e_tr.get("message")
+	created["Transfer"].append(S39e_trn)
+	S39e_sub = client.submit("Custody Transfer", S39e_trn)
+	ok("S39e same-employee transfer without approval setting submits directly", not S39e_sub.get("_error"), S39e_sub.get("_server_messages"))
+
+	# S39f: Cancellation restores balances and sets status Cancelled
+	print("-- S39f: Cancellation restores balances and marks Cancelled --")
+	S39f_cancel = client.cancel("Custody Transfer", S39e_trn)
+	ok("S39f transfer cancelled successfully", not S39f_cancel.get("_error"), S39f_cancel.get("_server_messages"))
+	ok("S39f status is Cancelled",
+		get_resource(client.base, client.auth, "Custody Transfer", S39e_trn).get("status") == "Cancelled", "")
+
+	# S39g: Direct API security - unauthorized role cannot approve/reject
+	print("-- S39g: Direct API security - unauthorized role cannot approve/reject --")
+	cur_settings = get_resource(client.base, client.auth, "Custody Settings", "Custody Settings")
+	cur_settings["require_transfer_approval"] = 1
+	client.save_doc(cur_settings)
+
+	S39g_tr = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-22", "source_custody": S39_src, "destination_custody": S39_dst, "amount": 20})
+	S39g_trn = S39g_tr.get("message")
+	created["Transfer"].append(S39g_trn)
+
+	# Custody User (S37a_cu) attempts approve/reject -> rejected by require_custody_roles
+	S39g_unauth_appr = S37a_cu.action("Custody Transfer", S39g_trn, "approve")
+	ok("S39g unauthorized custody user cannot approve transfer", S39g_unauth_appr.get("_error"), S39g_unauth_appr.get("_server_messages"))
+	S39g_unauth_rej = S37a_cu.action("Custody Transfer", S39g_trn, "reject")
+	ok("S39g unauthorized custody user cannot reject transfer", S39g_unauth_rej.get("_error"), S39g_unauth_rej.get("_server_messages"))
+
+	# S39h: Maker-Checker separation (Self-approval guard)
+	print("-- S39h: Maker-Checker separation (Self-approval guard) --")
+	S39_maker, S39_km = api_user("trnmaker", "Custody User", "Custody Approver")
+	ok("S39 maker user created with approver role", S39_maker is not None, S39_km)
+	if S39_maker:
+		# Maker creates the transfer as owner
+		S39h_tr = S39_maker.insert({"doctype": "Custody Transfer", "company": company,
+			"posting_date": "2026-08-22", "source_custody": S39_src, "destination_custody": S39_dst, "amount": 20})
+		S39h_trn = S39h_tr.get("message")
+		created["Transfer"].append(S39h_trn)
+		# Maker attempts to self-approve their own transfer -> rejected by maker-checker guard
+		S39h_self_appr = S39_maker.action("Custody Transfer", S39h_trn, "approve")
+		ok("S39h self-approval of own transfer rejected", S39h_self_appr.get("_error"), S39h_self_appr.get("_server_messages"))
+		ok("S39h status remains Draft after rejected self-approval",
+			get_resource(client.base, client.auth, "Custody Transfer", S39h_trn).get("status") == "Draft", "")
+		# A different approver (S39_ca) approves -> succeeds
+		S39h_other_appr = S39_ca.action("Custody Transfer", S39h_trn, "approve", reason="Approved by second approver")
+		ok("S39h independent approver can approve transfer", not S39h_other_appr.get("_error"), S39h_other_appr.get("_server_messages"))
+
+	# S39i: Approval invalidation on material edit
+	print("-- S39i: Approval invalidation on material edit --")
+	S39i_tr = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-22", "source_custody": S39_src, "destination_custody": S39_dst, "amount": 20})
+	S39i_trn = S39i_tr.get("message")
+	created["Transfer"].append(S39i_trn)
+	# Approver approves it
+	client.action("Custody Transfer", S39i_trn, "approve")
+	ok("S39i transfer initially Approved",
+		get_resource(client.base, client.auth, "Custody Transfer", S39i_trn).get("status") == "Approved", "")
+	# Material edit: change amount from 20 to 30
+	S39i_doc = get_resource(client.base, client.auth, "Custody Transfer", S39i_trn)
+	S39i_doc["amount"] = 30
+	client.save_doc(S39i_doc)
+	# Status must be reset to Draft and approval fields cleared
+	S39i_doc_after = get_resource(client.base, client.auth, "Custody Transfer", S39i_trn)
+	ok("S39i status reset to Draft on material edit", S39i_doc_after.get("status") == "Draft", S39i_doc_after.get("status"))
+	ok("S39i approved_by cleared on material edit", not S39i_doc_after.get("approved_by"), str(S39i_doc_after.get("approved_by")))
+	# Direct submit without re-approval fails
+	S39i_sub_fail = client.submit("Custody Transfer", S39i_trn)
+	ok("S39i direct submit of invalidated transfer rejected", S39i_sub_fail.get("_error"), S39i_sub_fail.get("_server_messages"))
+	# Re-approve and submit
+	client.action("Custody Transfer", S39i_trn, "approve", reason="Re-approved after edit")
+	S39i_sub_ok = client.submit("Custody Transfer", S39i_trn)
+	ok("S39i re-approved transfer submits successfully", not S39i_sub_ok.get("_error"), S39i_sub_ok.get("_server_messages"))
+
+	# Restore default settings
+	cur_settings = get_resource(client.base, client.auth, "Custody Settings", "Custody Settings")
+	cur_settings["require_transfer_approval"] = 0
+	cur_settings["allow_cross_employee_transfer"] = 0
+	client.save_doc(cur_settings)
 
 	# ---- cleanup ----
 	if not args.keep:
