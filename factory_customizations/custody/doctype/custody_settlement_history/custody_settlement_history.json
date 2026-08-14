@@ -5,8 +5,11 @@
  "doctype": "DocType",
  "editable_grid": 0,
  "engine": "InnoDB",
-  "field_order": [
-   "settlement",
+   "field_order": [
+    "settlement",
+    "transfer",
+    "transfer_direction",
+    "transfer_amount",
    "posting_date",
    "total_debit",
    "custody_consumed",
@@ -15,14 +18,35 @@
    "balance_after"
   ],
  "fields": [
-  {
-   "fieldname": "settlement",
+   {
+    "fieldname": "settlement",
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Settlement",
    "options": "Custody Settlement",
-   "read_only": 1
-  },
+    "read_only": 1
+   },
+   {
+    "fieldname": "transfer",
+    "fieldtype": "Link",
+    "in_list_view": 1,
+    "label": "Transfer",
+    "options": "Custody Transfer",
+    "read_only": 1
+   },
+   {
+    "fieldname": "transfer_direction",
+    "fieldtype": "Select",
+    "label": "Transfer Direction",
+    "options": "Transfer In\nTransfer Out",
+    "read_only": 1
+   },
+   {
+    "fieldname": "transfer_amount",
+    "fieldtype": "Currency",
+    "label": "Transfer Amount",
+    "read_only": 1
+   },
   {
    "fieldname": "posting_date",
    "fieldtype": "Date",

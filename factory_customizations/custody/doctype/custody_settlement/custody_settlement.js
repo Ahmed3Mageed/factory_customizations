@@ -19,11 +19,16 @@ frappe.ui.form.on("Custody Settlement", {
 		}
 	},
 
-	refresh: function (frm) {
+ refresh: function (frm) {
 		if (frm.is_new()) {
 			frm.set_value("posting_date", frappe.datetime.get_today());
 		}
 		frm.trigger("recalculate");
+		// Hide the Multi-Custody Funding section when the feature is disabled.
+		frappe.db.get_single_value("Custody Settings", "allow_multi_custody_settlement").then((enabled) => {
+			frm.toggle_display("multi_custody_section", !!enabled);
+			frm.toggle_display("funding_allocations", !!enabled);
+		});
 	},
 
 	recalculate: function (frm) {

@@ -29,8 +29,10 @@
   "total_replenished",
   "total_settled",
   "total_returned",
-  "total_personal",
-  "balance",
+   "total_personal",
+   "balance",
+   "total_transferred_in",
+   "total_transferred_out",
   "close_date",
   "settlement_history_section",
   "settlement_history",
@@ -212,13 +214,27 @@
    "options": "currency",
    "read_only": 1
   },
-  {
-   "fieldname": "balance",
+   {
+    "fieldname": "balance",
    "fieldtype": "Currency",
    "label": "Current Balance",
    "options": "currency",
-   "read_only": 1
-  },
+    "read_only": 1
+   },
+   {
+    "fieldname": "total_transferred_in",
+    "fieldtype": "Currency",
+    "label": "Total Transferred In",
+    "options": "currency",
+    "read_only": 1
+   },
+   {
+    "fieldname": "total_transferred_out",
+    "fieldtype": "Currency",
+    "label": "Total Transferred Out",
+    "options": "currency",
+    "read_only": 1
+   },
   {
    "fieldname": "close_date",
    "fieldtype": "Date",
@@ -228,7 +244,7 @@
   {
    "fieldname": "settlement_history_section",
    "fieldtype": "Section Break",
-   "label": "Settlement History"
+    "label": "Custody Movement History"
   },
   {
    "fieldname": "settlement_history",
@@ -270,11 +286,21 @@
    "link_doctype": "Custody Reimbursement",
    "link_fieldname": "custody"
   },
-  {
-   "group": "Settlements",
-   "link_doctype": "Custody Settlement",
-   "link_fieldname": "custody"
-  }
+   {
+    "group": "Settlements",
+    "link_doctype": "Custody Settlement",
+    "link_fieldname": "custody"
+   },
+   {
+    "group": "Transfers",
+    "link_doctype": "Custody Transfer",
+    "link_fieldname": "source_custody"
+   },
+   {
+    "group": "Transfers",
+    "link_doctype": "Custody Transfer",
+    "link_fieldname": "destination_custody"
+   }
  ],
  "modified": "2026-01-01 00:00:00.000000",
  "modified_by": "Administrator",

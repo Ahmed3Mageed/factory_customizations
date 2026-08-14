@@ -29,7 +29,40 @@ ERPNext or HRMS core — everything lives in this app and can be installed indep
   intermediate Journal Entry is ever created; the settlement is the independent,
   traceable accounting voucher (`GL Entry.voucher_type = "Custody Settlement"`).
   Rows that reference a Purchase Invoice reduce that invoice's outstanding through
-  the standard Payment Ledger, exactly as a Payment Entry does.
+  the standard Payment Ledger, exactly as a Payment Entry does. A settlement may
+   optionally draw custody funding from **more than one custody** of the same
+   employee via the *Funding Allocations* table (Phase 3.1); all allocated
+   custodies must belong to the same employee and company.
+- **Custody Transfer** (`CUST-TRN-.YYYY.-`) — moves available balance between
+  submitted custodies. Same-employee/same-account transfers are subledger-only;
+  transfers between employees or custody accounts create a standard Journal Entry.
+  Cross-employee transfers are disabled by default and can be enabled in Custody
+  Settings. Cancellation uses fungible funds: the destination must have at least
+  the transfer amount currently available.
+
+### Multi-custody settlement (Phase 3.1)
+
+When **Custody Settings → Allow Multi-Custody Settlement** is enabled (default),
+a Custody Settlement can carry a *Funding Allocations* child table. Each row
+draws a custody-funded amount from a separate Custody:
+
+- All allocated custodies must be **submitted**, **active**, and belong to the
+  **same employee and company** as the settlement's primary custody
+  (cross-employee is hard-blocked).
+- The strict identity `Σ(allocation.amount) + total_personal = Σ(item.debit)`
+  is enforced; each allocation amount must be `≤` that custody's available
+  balance.
+- One GL **Cr** row is posted per allocation against that custody's account
+  (party = its employee); the **Dr** rows (Account + Party + Reference) are
+  unchanged. Personal funding posts a single Cr to Employee Payable.
+- Every involved custody is row-locked (`SELECT … FOR UPDATE`, sorted by name to
+  avoid deadlocks) and its balance is re-validated **after** the lock is acquired
+  during submit, so concurrent settlements cannot double-spend a custody.
+- **Personal funding is attributed only to the primary custody** for the
+  reimbursement cap: a multi-custody settlement's `total_personal` is reimbursable
+  only through the primary custody's reimbursement flow.
+- Cancelling the settlement reverses all GL entries (`make_reverse_gl_entries`),
+  restoring every involved custody's balance and any Purchase Invoice outstanding.
 
 ## How the accounting works
 
@@ -60,7 +93,8 @@ and reference outstanding limits, and submit/cancel is fully reversible.
 Balance model (live, not stored):
 
 ```
-Current Balance = Funded + Σ Replenishments − Σ Settlements(custody portion) − Σ Returns
+Current Balance = Funded + Σ Replenishments + Σ Transfer In
+                 − Σ Settlements(custody portion) − Σ Returns − Σ Transfer Out
 ```
 
 Where per settlement `custody portion = total debit − total employee personal`.
@@ -75,11 +109,11 @@ created and restores the live balance. A **Custody Settlement** cancels by
 reversing its own GL entries (`make_reverse_gl_entries`), which also restores any
 Purchase Invoice outstanding through the Payment Ledger. Cancelling a **Custody**
 cascades safely through only its direct, app-owned dependents (Reimbursement →
-Return → Replenishment → Settlement → Funding Payment Entry). Deleting a custody
-(after cancellation) removes the exclusively-owned Payment Entries, Settlements
-and application documents it created; ERPNext's accounting audit trail (the
-balanced, cancelled ledger rows) is preserved as for any cancelled accounting
-document.
+Return → Replenishment → Settlement → Transfer → Funding Payment Entry). Deleting
+a custody after cancellation removes the exclusively-owned Payment Entries,
+Settlements, Transfers and application documents it created; ERPNext's accounting
+audit trail (the balanced, cancelled ledger rows) is preserved as for any
+cancelled accounting document.
 
 ### Production upgrade note (Custody Settlement direct-GL architecture)
 

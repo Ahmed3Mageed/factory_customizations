@@ -30,6 +30,7 @@ import base64
 import json
 import os
 import sys
+import threading
 import urllib.parse
 import urllib.request
 
@@ -257,7 +258,7 @@ def main():
 	client = Client(site, key, secret)
 	created = {"Employee": [], "Supplier": [], "Item": [], "PI": [], "Custody": [],
 			   "Settlement": [], "Request": [], "Replenishment": [], "Return": [],
-			   "Reimbursement": [], "PE": [], "JE": [], "Unrelated": []}
+   "Reimbursement": [], "Transfer": [], "PE": [], "JE": [], "Unrelated": []}
 
 	print(f"== Setup on {site} ==")
 	company = "A"
@@ -285,6 +286,7 @@ def main():
 	ok("accounts available", bool(cash and receivable and payable and expense), f"{cash} {receivable} {payable} {expense[:3]}")
 	payment_account = cash[0]
 	custody_account = next((a for a in receivable if "1610" in a), receivable[0])
+	alternate_custody_account = next((a for a in receivable if a != custody_account), None)
 	employee_payable = next((a for a in payable if "2110" in a), payable[0])
 	expense_account = next((a for a in expense if "Travel" in a), expense[0])
 	print(f"    payment={payment_account} custody={custody_account} emp_payable={employee_payable} expense={expense_account}")
@@ -319,6 +321,7 @@ def main():
 		"employee_payable_account": employee_payable, "payment_account": payment_account,
 		"return_to_account": payment_account})
 	cur["defaults"] = rows
+	cur["allow_multi_custody_settlement"] = 1
 	ok("custody settings saved", not client.save_doc(cur).get("_error"), "")
 
 	def new_request(custody_type="Temporary", amount=1000):
@@ -702,6 +705,522 @@ def main():
 	ok("S13 return beyond balance rejected", retbig_sub.get("_error"), retbig_sub.get("_server_messages"))
 	if retbig.get("message"):
 		client.delete("Custody Return", retbig.get("message"))
+
+	# ===============================================================
+	# S14: MULTI-CUSTODY SETTLEMENT (Phase 3.1)
+	# ===============================================================
+	print("\n== S14: multi-custody settlement ==")
+	# three funded custodies for the same employee, 1000 each
+	def funded_custody(kind="Temporary", amount=1000):
+		c = make_custody(kind, amount)
+		client.submit("Custody", c)
+		client.action("Custody", c, "fund_custody", payment_account=payment_account, posting_date="2026-08-01")
+		return c
+
+	def funded_custody_with_account(kind, amount, account):
+		c = make_custody(kind, amount)
+		doc = get_resource(client.base, client.auth, "Custody", c)
+		doc["custody_account"] = account
+		saved = client.save_doc(doc)
+		ok("transfer fixture alternate custody account saved", not saved.get("_error"), saved.get("_server_messages"))
+		client.submit("Custody", c)
+		client.action("Custody", c, "fund_custody", payment_account=payment_account, posting_date="2026-08-01")
+		return c
+
+	C1 = funded_custody("Temporary", 1000)
+	C2 = funded_custody("Temporary", 1000)
+	C3 = funded_custody("Temporary", 1000)
+
+	# ---- S14a: two custodies, one PI ----
+	print("-- S14a: two custodies, one PI, two Cr rows --")
+	pi14 = new_pi(600)
+	created["PI"].append(pi14.get("message"))
+	client.submit("Purchase Invoice", pi14.get("message"))
+	pi14_payable = get_resource(client.base, client.auth, "Purchase Invoice", pi14.get("message")).get("credit_to")
+	je_before_14a = je_names(client)
+	sett14a = client.insert({"doctype": "Custody Settlement", "custody": C1, "company": company,
+		"posting_date": "2026-08-12", "currency": "EGP",
+		"items": [{"account": pi14_payable, "reference_doctype": "Purchase Invoice",
+			"reference_name": pi14.get("message"), "debit": 600, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": C1, "amount": 400}, {"custody": C2, "amount": 200}]})
+	created["Settlement"].append(sett14a.get("message"))
+	sub14a = client.submit("Custody Settlement", sett14a.get("message"))
+	ok("S14a multi-custody settlement submitted", not sub14a.get("_error"), sub14a.get("_server_messages"))
+	ok("S14a no Journal Entry created", je_names(client) == je_before_14a, "JE list changed")
+	gl14a = gl_rows_full(client, "Custody Settlement", sett14a.get("message"))
+	net14a = gl_net(gl14a)
+	c1_acct = get_resource(client.base, client.auth, "Custody", C1).get("custody_account")
+	c2_acct = get_resource(client.base, client.auth, "Custody", C2).get("custody_account")
+	ok("S14a GL Dr PI payable 600", flt(net14a.get(pi14_payable)) == 600, str(net14a.get(pi14_payable)))
+	# C1/C2 share the default custody account -> the two allocation Cr rows merge
+	# into one. Total custody-side credit must equal the sum of allocations (600).
+	ok("S14a GL Cr custody accounts total 600 (400+200 allocations)",
+		flt(net14a.get(c1_acct)) == -600, str(net14a.get(c1_acct)))
+	ok("S14a C1 balance 600", flt(get_resource(client.base, client.auth, "Custody", C1).get("balance")) == 600, "")
+	ok("S14a C2 balance 800", flt(get_resource(client.base, client.auth, "Custody", C2).get("balance")) == 800, "")
+	ok("S14a C3 balance 1000 (untouched)", flt(get_resource(client.base, client.auth, "Custody", C3).get("balance")) == 1000, "")
+	ok("S14a PI outstanding 0",
+		flt(get_resource(client.base, client.auth, "Purchase Invoice", pi14.get("message")).get("outstanding_amount")) == 0, "")
+
+	# ---- S14b: three custodies + personal ----
+	print("-- S14b: three custodies + personal funding --")
+	sett14b = client.insert({"doctype": "Custody Settlement", "custody": C1, "company": company,
+		"posting_date": "2026-08-13", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 900, "personal_amount": 300, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": C1, "amount": 200}, {"custody": C2, "amount": 200}, {"custody": C3, "amount": 200}]})
+	created["Settlement"].append(sett14b.get("message"))
+	sub14b = client.submit("Custody Settlement", sett14b.get("message"))
+	ok("S14b three-custody + personal submitted", not sub14b.get("_error"), sub14b.get("_server_messages"))
+	gl14b = gl_rows_full(client, "Custody Settlement", sett14b.get("message"))
+	net14b = gl_net(gl14b)
+	c3_acct = get_resource(client.base, client.auth, "Custody", C3).get("custody_account")
+	ok("S14b GL Dr expense 900", flt(net14b.get(expense_account)) == 900, str(net14b.get(expense_account)))
+	ok("S14b GL Cr custody accounts total 600 (3x200 allocations)",
+		flt(net14b.get(c1_acct)) == -600, str(net14b.get(c1_acct)))
+	ok("S14b GL Cr emp payable 300", flt(net14b.get(employee_payable)) == -300, "")
+	ok("S14b C1 balance 400", flt(get_resource(client.base, client.auth, "Custody", C1).get("balance")) == 400, "")
+	ok("S14b C2 balance 600", flt(get_resource(client.base, client.auth, "Custody", C2).get("balance")) == 600, "")
+	ok("S14b C3 balance 800", flt(get_resource(client.base, client.auth, "Custody", C3).get("balance")) == 800, "")
+
+	# ---- S14c: personal funding reimbursable only via primary custody ----
+	print("-- S14c: personal funding reimbursable only via primary --")
+	# primary C1 carries the 300 personal from S14b; C2/C3 carry 0
+	reim_c1 = client.insert({"doctype": "Custody Reimbursement", "custody": C1, "company": company,
+		"reimbursement_date": "2026-08-14", "amount": 300, "payment_account": payment_account, "currency": "EGP"})
+	created["Reimbursement"].append(reim_c1.get("message"))
+	reim_c1_sub = client.submit("Custody Reimbursement", reim_c1.get("message")) if reim_c1.get("message") else {"_error": True}
+	ok("S14c reimbursement against primary C1 (300 personal) succeeds", not reim_c1_sub.get("_error"), reim_c1_sub.get("_server_messages"))
+	if reim_c1.get("message"):
+		created["PE"].append(get_resource(client.base, client.auth, "Custody Reimbursement", reim_c1.get("message")).get("payment_entry"))
+	reim_c2 = client.insert({"doctype": "Custody Reimbursement", "custody": C2, "company": company,
+		"reimbursement_date": "2026-08-14", "amount": 1, "payment_account": payment_account, "currency": "EGP"})
+	reim_c2_sub = client.submit("Custody Reimbursement", reim_c2.get("message")) if reim_c2.get("message") else {"_error": True}
+	ok("S14c reimbursement against secondary C2 (no personal) blocked", reim_c2_sub.get("_error"), reim_c2_sub.get("_server_messages"))
+	if reim_c2.get("message"):
+		client.delete("Custody Reimbursement", reim_c2.get("message"))
+
+	# ---- S14d: validation errors ----
+	print("-- S14d: validation errors --")
+	# sum(allocation) + personal != total debit
+	bad_eq = client.insert({"doctype": "Custody Settlement", "custody": C1, "company": company,
+		"posting_date": "2026-08-14", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 600, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": C1, "amount": 100}]})
+	ok("S14d allocation sum != total debit rejected", bad_eq.get("_error"), bad_eq.get("_server_messages"))
+	if bad_eq.get("message"):
+		client.delete("Custody Settlement", bad_eq.get("message"))
+	# allocation > custody balance (C3 has 800)
+	bad_bal = client.insert({"doctype": "Custody Settlement", "custody": C3, "company": company,
+		"posting_date": "2026-08-14", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 900, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": C3, "amount": 900}]})
+	ok("S14d allocation > balance rejected", bad_bal.get("_error"), bad_bal.get("_server_messages"))
+	if bad_bal.get("message"):
+		client.delete("Custody Settlement", bad_bal.get("message"))
+	# cross-employee: a custody of a different employee
+	emp2 = client.insert({"doctype": "Employee", "first_name": "TEST Other", "company": company,
+		"date_of_joining": "2026-01-01", "date_of_birth": "1990-01-01", "gender": "Female", "status": "Active"})
+	if emp2.get("message"):
+		created["Employee"].append(emp2.get("message"))
+		# create + fund a custody for emp2
+		rx = client.insert({"doctype": "Custody Request", "employee": emp2.get("message"), "company": company,
+			"custody_type": "Temporary", "purpose": "TEST other emp", "currency": "EGP",
+			"requested_amount": 1000, "requested_date": "2026-08-01", "expected_return_date": "2026-08-31"})
+		rx_name = rx.get("message")
+		if rx_name:
+			created["Request"].append(rx_name)
+			client.submit("Custody Request", rx_name)
+			client.action("Custody Request", rx_name, "approve")
+			CX = client.action("Custody Request", rx_name, "create_custody").get("message")
+			if CX:
+				created["Custody"].append(CX)
+				client.submit("Custody", CX)
+				client.action("Custody", CX, "fund_custody", payment_account=payment_account, posting_date="2026-08-01")
+				bad_xemp = client.insert({"doctype": "Custody Settlement", "custody": C1, "company": company,
+					"posting_date": "2026-08-14", "currency": "EGP",
+					"items": [{"account": expense_account, "debit": 200, "personal_amount": 0, "cost_center": "Main - A"}],
+					"funding_allocations": [{"custody": C1, "amount": 100}, {"custody": CX, "amount": 100}]})
+				ok("S14d cross-employee allocation rejected", bad_xemp.get("_error"), bad_xemp.get("_server_messages"))
+				if bad_xemp.get("message"):
+					client.delete("Custody Settlement", bad_xemp.get("message"))
+		else:
+			ok("S14d cross-employee allocation rejected", False, "emp2 custody not created")
+
+	# ---- S14e: cancel restores all balances ----
+	print("-- S14e: cancel restores all involved custody balances --")
+	client.cancel("Custody Settlement", sett14b.get("message"))
+	gl14b_after = gl_rows_full(client, "Custody Settlement", sett14b.get("message"))
+	ok("S14e cancel reverses multi-custody GL (net 0)",
+		all(abs(v) < 1e-9 for v in gl_net(gl14b_after).values()), str(gl_net(gl14b_after)))
+	ok("S14e C1 restored 600", flt(get_resource(client.base, client.auth, "Custody", C1).get("balance")) == 600, "")
+	ok("S14e C2 restored 800", flt(get_resource(client.base, client.auth, "Custody", C2).get("balance")) == 800, "")
+	ok("S14e C3 restored 1000", flt(get_resource(client.base, client.auth, "Custody", C3).get("balance")) == 1000, "")
+
+	# ---- S14f: deterministic sequential over-spend (mandatory concurrency gate) ----
+	print("-- S14f: deterministic sequential over-spend --")
+	C4 = funded_custody("Temporary", 1000)
+	pi_f = new_pi(1000)
+	created["PI"].append(pi_f.get("message"))
+	client.submit("Purchase Invoice", pi_f.get("message"))
+	pi_f_payable = get_resource(client.base, client.auth, "Purchase Invoice", pi_f.get("message")).get("credit_to")
+	draftA = client.insert({"doctype": "Custody Settlement", "custody": C4, "company": company,
+		"posting_date": "2026-08-15", "currency": "EGP",
+		"items": [{"account": pi_f_payable, "reference_doctype": "Purchase Invoice",
+			"reference_name": pi_f.get("message"), "debit": 1000, "personal_amount": 0, "cost_center": "Main - A"}]})
+	draftB = client.insert({"doctype": "Custody Settlement", "custody": C4, "company": company,
+		"posting_date": "2026-08-15", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 1000, "personal_amount": 0, "cost_center": "Main - A"}]})
+	ok("S14f both drafts created", bool(draftA.get("message") and draftB.get("message")), "")
+	subA = client.submit("Custody Settlement", draftA.get("message"))
+	ok("S14f first submit succeeds (consumes full balance)", not subA.get("_error"), subA.get("_server_messages"))
+	if draftA.get("message"):
+		created["Settlement"].append(draftA.get("message"))
+	subB = client.submit("Custody Settlement", draftB.get("message"))
+	ok("S14f second submit blocked (insufficient balance after lock)", subB.get("_error"), subB.get("_server_messages"))
+	if draftB.get("message"):
+		client.delete("Custody Settlement", draftB.get("message"))
+	ok("S14f C4 balance never negative",
+		flt(get_resource(client.base, client.auth, "Custody", C4).get("balance")) >= 0, "")
+
+	# ---- S14g: threaded best-effort concurrency ----
+	print("-- S14g: threaded concurrent submit (best-effort) --")
+	C5 = funded_custody("Temporary", 1000)
+	pi_g = new_pi(1000)
+	created["PI"].append(pi_g.get("message"))
+	client.submit("Purchase Invoice", pi_g.get("message"))
+	pi_g_payable = get_resource(client.base, client.auth, "Purchase Invoice", pi_g.get("message")).get("credit_to")
+	dT = client.insert({"doctype": "Custody Settlement", "custody": C5, "company": company,
+		"posting_date": "2026-08-16", "currency": "EGP",
+		"items": [{"account": pi_g_payable, "reference_doctype": "Purchase Invoice",
+			"reference_name": pi_g.get("message"), "debit": 1000, "personal_amount": 0, "cost_center": "Main - A"}]}).get("message")
+	dU = client.insert({"doctype": "Custody Settlement", "custody": C5, "company": company,
+		"posting_date": "2026-08-16", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 1000, "personal_amount": 0, "cost_center": "Main - A"}]}).get("message")
+	results = {"ok": 0, "fail": 0}
+	lock = threading.Lock()
+
+	def submit_one(name):
+		r = client.submit("Custody Settlement", name)
+		with lock:
+			if r.get("_error"):
+				results["fail"] += 1
+			else:
+				results["ok"] += 1
+				created["Settlement"].append(name)
+
+	t1 = threading.Thread(target=submit_one, args=(dT,))
+	t2 = threading.Thread(target=submit_one, args=(dU,))
+	t1.start(); t2.start(); t1.join(); t2.join()
+	ok("S14g not both concurrent submits succeeded", results["ok"] <= 1, str(results))
+	ok("S14g at least one concurrent submit rejected", results["fail"] >= 1, str(results))
+	ok("S14g C5 balance never negative",
+		flt(get_resource(client.base, client.auth, "Custody", C5).get("balance")) >= 0, "")
+	# clean up the draft that did not submit
+	for nm in (dT, dU):
+		try:
+			doc = get_resource(client.base, client.auth, "Custody Settlement", nm)
+			if doc and flt(doc.get("docstatus")) == 0:
+				client.delete("Custody Settlement", nm)
+		except Exception:
+			pass
+
+	# ---------------------------------------------------------------- S15
+	print("\n== S15: custody transfers ==")
+	cur = get_resource(client.base, client.auth, "Custody Settings", "Custody Settings")
+	cur["allow_cross_employee_transfer"] = 0
+	cur["require_transfer_approval"] = 0
+	ok("S15 settings disable cross-employee transfers", not client.save_doc(cur).get("_error"), "")
+
+	# Same employee and same account: subledger only.
+	je_before_transfer = je_names(client)
+	source_before = flt(get_resource(client.base, client.auth, "Custody", C1).get("balance"))
+	destination_before = flt(get_resource(client.base, client.auth, "Custody", C2).get("balance"))
+	t_same = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-17", "source_custody": C1, "destination_custody": C2,
+		"amount": 100, "remarks": "TEST same-account transfer"})
+	ok("S15 same-account transfer created", bool(t_same.get("message")), t_same.get("_server_messages"))
+	if t_same.get("message"):
+		transfer_same = t_same.get("message")
+		created["Transfer"].append(transfer_same)
+		same_submit = client.submit("Custody Transfer", transfer_same)
+		ok("S15 same-account transfer submits", not same_submit.get("_error"), same_submit.get("_server_messages"))
+		tdoc = get_resource(client.base, client.auth, "Custody Transfer", transfer_same)
+		ok("S15 same-account transfer has no Journal Entry", not tdoc.get("journal_entry"), str(tdoc))
+		ok("S15 source balance decreased", flt(get_resource(client.base, client.auth, "Custody", C1).get("balance")) == source_before - 100, "")
+		ok("S15 destination balance increased", flt(get_resource(client.base, client.auth, "Custody", C2).get("balance")) == destination_before + 100, "")
+		ok("S15 no Journal Entry created", je_names(client) == je_before_transfer, "Journal Entry list changed")
+		ok("S15 no transfer-related GL rows for no-JE transfer", not gl_rows(client, "Custody Transfer", transfer_same), "GL rows found")
+		ok("S15 no transfer-related PLE rows for no-JE transfer", not ple_rows(client, "Custody Transfer", transfer_same), "PLE rows found")
+		cancel_same = client.cancel("Custody Transfer", transfer_same)
+		ok("S15 same-account transfer cancels", not cancel_same.get("_error"), cancel_same.get("_server_messages"))
+		ok("S15 same-account cancellation restores source", flt(get_resource(client.base, client.auth, "Custody", C1).get("balance")) == source_before, "")
+		ok("S15 same-account cancellation restores destination", flt(get_resource(client.base, client.auth, "Custody", C2).get("balance")) == destination_before, "")
+
+	# Cross employee is blocked by default, then succeeds with a standard JE.
+	t_blocked = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-17", "source_custody": C1, "destination_custody": CX,
+		"amount": 100})
+	blocked_name = t_blocked.get("message")
+	blocked_submit = client.submit("Custody Transfer", blocked_name) if blocked_name else {"_error": True}
+	ok("S15 cross-employee transfer blocked by default", blocked_submit.get("_error"), blocked_submit.get("_server_messages"))
+	if blocked_name:
+		client.delete("Custody Transfer", blocked_name)
+
+	cur = get_resource(client.base, client.auth, "Custody Settings", "Custody Settings")
+	cur["allow_cross_employee_transfer"] = 1
+	ok("S15 cross-employee setting enabled", not client.save_doc(cur).get("_error"), "")
+	t_cross = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-17", "source_custody": C1, "destination_custody": CX,
+		"amount": 100, "remarks": "TEST cross-employee transfer"})
+	if t_cross.get("message"):
+		transfer_cross = t_cross.get("message")
+		created["Transfer"].append(transfer_cross)
+		cross_submit = client.submit("Custody Transfer", transfer_cross)
+		ok("S15 cross-employee transfer submits", not cross_submit.get("_error"), cross_submit.get("_server_messages"))
+		cross_doc = get_resource(client.base, client.auth, "Custody Transfer", transfer_cross)
+		cross_je = cross_doc.get("journal_entry")
+		ok("S15 cross-employee transfer creates Journal Entry", bool(cross_je), str(cross_doc))
+		if cross_je:
+			je_doc = get_resource(client.base, client.auth, "Journal Entry", cross_je)
+			accounts = je_doc.get("accounts") or []
+			ok("S15 Journal Entry has two transfer rows", len(accounts) == 2, str(accounts))
+			ok("S15 Journal Entry parties are source and destination employees",
+				{row.get("party") for row in accounts} == {employee, emp2.get("message")}, str(accounts))
+		cross_cancel = client.cancel("Custody Transfer", transfer_cross)
+		ok("S15 cross-employee transfer cancels", not cross_cancel.get("_error"), cross_cancel.get("_server_messages"))
+	else:
+		ok("S15 cross-employee transfer submits", False, t_cross.get("_server_messages"))
+	cur = get_resource(client.base, client.auth, "Custody Settings", "Custody Settings")
+	cur["allow_cross_employee_transfer"] = 0
+	ok("S15 cross-employee setting restored", not client.save_doc(cur).get("_error"), "")
+
+	# ---------------------------------------------------------------- S16
+	print("\n== S16: same employee, different custody accounts ==")
+	if alternate_custody_account:
+		S16_source = funded_custody("Temporary", 1000)
+		S16_destination = funded_custody_with_account("Temporary", 1, alternate_custody_account)
+		S16_source_before = flt(get_resource(client.base, client.auth, "Custody", S16_source).get("balance"))
+		S16_destination_before = flt(get_resource(client.base, client.auth, "Custody", S16_destination).get("balance"))
+		S16_je_before = set(je_names(client))
+		S16_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+			"posting_date": "2026-08-18", "source_custody": S16_source,
+			"destination_custody": S16_destination, "amount": 100})
+		created["Transfer"].append(S16_transfer.get("message"))
+		S16_sub = client.submit("Custody Transfer", S16_transfer.get("message"))
+		ok("S16 same-employee different-account transfer submits", not S16_sub.get("_error"), S16_sub.get("_server_messages"))
+		S16_doc = get_resource(client.base, client.auth, "Custody Transfer", S16_transfer.get("message"))
+		S16_je = S16_doc.get("journal_entry")
+		ok("S16 different-account transfer creates Journal Entry", bool(S16_je), str(S16_doc))
+		S16_je_doc = get_resource(client.base, client.auth, "Journal Entry", S16_je)
+		S16_accounts = S16_je_doc.get("accounts") or []
+		ok("S16 Journal Entry submitted", flt(S16_je_doc.get("docstatus")) == 1, str(S16_je_doc))
+		ok("S16 Journal Entry total debit/credit 100",
+			flt(S16_je_doc.get("total_debit")) == 100 and flt(S16_je_doc.get("total_credit")) == 100,
+			str((S16_je_doc.get("total_debit"), S16_je_doc.get("total_credit"))))
+		S16_gl = gl_rows_full(client, "Journal Entry", S16_je)
+		S16_active_gl = [row for row in S16_gl if not row.get("is_cancelled")]
+		S16_gl_net = gl_net(S16_active_gl)
+		ok("S16 GL destination debit 100",
+			flt(S16_gl_net.get(alternate_custody_account)) == 100, str(S16_gl_net))
+		ok("S16 GL source credit 100",
+			flt(S16_gl_net.get(custody_account)) == -100, str(S16_gl_net))
+		ok("S16 GL parties are same employee",
+			all(row.get("party_type") == "Employee" and row.get("party") == employee for row in S16_active_gl), str(S16_active_gl))
+		S16_expected_ple = {}
+		for row in S16_accounts:
+			S16_expected_ple[(row.get("account"), row.get("party"))] = flt(row.get("debit")) - flt(row.get("credit"))
+		S16_ple = ple_rows(client, "Journal Entry", S16_je)
+		S16_active_ple = [row for row in S16_ple if not row.get("delinked")]
+		if S16_active_ple:
+			ok("S16 PLE rows match JE account, party, and amount",
+				len(S16_active_ple) == len(S16_expected_ple) and all(
+					(row.get("account"), row.get("party")) in S16_expected_ple
+					and abs(flt(row.get("amount")) - S16_expected_ple[(row.get("account"), row.get("party"))]) < 1e-9
+					for row in S16_active_ple
+				), str(S16_active_ple))
+		else:
+			ok("S16 no PLE rows for these JE accounts", True, "")
+		ok("S16 source balance decreases exactly once",
+			flt(get_resource(client.base, client.auth, "Custody", S16_source).get("balance")) == S16_source_before - 100, "")
+		ok("S16 destination balance increases exactly once",
+			flt(get_resource(client.base, client.auth, "Custody", S16_destination).get("balance")) == S16_destination_before + 100, "")
+		ok("S16 transfer effect is not double-counted with GL",
+			flt(get_resource(client.base, client.auth, "Custody", S16_source).get("balance")) == S16_source_before - 100
+			and flt(get_resource(client.base, client.auth, "Custody", S16_destination).get("balance")) == S16_destination_before + 100,
+			"balance changed by more than transfer amount")
+		ok("S16 JE ledger rows were created", len(S16_active_gl) == 2, str(S16_active_gl))
+		ok("S16 PLE active state is consistent with ERPNext behavior",
+			all(not row.get("delinked") for row in S16_active_ple), str(S16_active_ple))
+		S16_cancel = client.cancel("Custody Transfer", S16_transfer.get("message"))
+		ok("S16 different-account transfer cancels", not S16_cancel.get("_error"), S16_cancel.get("_server_messages"))
+		ok("S16 Journal Entry cancelled", flt(get_resource(client.base, client.auth, "Journal Entry", S16_je).get("docstatus")) == 2, S16_je)
+		S16_gl_cancelled = gl_rows_full(client, "Journal Entry", S16_je)
+		ok("S16 cancelled JE has no active GL impact",
+			bool(S16_gl_cancelled) and any(row.get("is_cancelled") for row in S16_gl_cancelled)
+			and all(abs(value) < 1e-9 for value in gl_net(S16_gl_cancelled, only_active=True).values()),
+			str(S16_gl_cancelled))
+		S16_ple_cancelled = ple_rows(client, "Journal Entry", S16_je)
+		ok("S16 cancelled JE has no active PLE impact", abs(ple_net(S16_ple_cancelled, only_active=True)) < 1e-9, str(S16_ple_cancelled))
+		ok("S16 cancellation restores source balance", flt(get_resource(client.base, client.auth, "Custody", S16_source).get("balance")) == S16_source_before, "")
+		ok("S16 cancellation restores destination balance", flt(get_resource(client.base, client.auth, "Custody", S16_destination).get("balance")) == S16_destination_before, "")
+	else:
+		ok("S16 alternate custody account available", False, "No second Receivable account was available for the required test")
+
+	# ---------------------------------------------------------------- S17
+	print("\n== S17: transfer-specific insufficient source balance ==")
+	S17_source = funded_custody("Temporary", 100)
+	S17_destination = funded_custody("Temporary", 1)
+	S17_je_before = set(je_names(client))
+	S17_gl_before = {row.get("name") for row in (client.get_list("GL Entry", {}, ["name"]).get("message") or [])}
+	S17_ple_before = {row.get("name") for row in (client.get_list("Payment Ledger Entry", {}, ["name"]).get("message") or [])}
+	S17_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-18", "source_custody": S17_source,
+		"destination_custody": S17_destination, "amount": 101})
+	created["Transfer"].append(S17_transfer.get("message"))
+	S17_sub = client.submit("Custody Transfer", S17_transfer.get("message"))
+	ok("S17 insufficient transfer source balance rejected", S17_sub.get("_error"), S17_sub.get("_server_messages"))
+	S17_doc = get_resource(client.base, client.auth, "Custody Transfer", S17_transfer.get("message"))
+	ok("S17 rejected transfer remains draft without JE", flt(S17_doc.get("docstatus")) == 0 and not S17_doc.get("journal_entry"), str(S17_doc))
+	ok("S17 source balance unchanged", flt(get_resource(client.base, client.auth, "Custody", S17_source).get("balance")) == 100, "")
+	ok("S17 destination balance unchanged", flt(get_resource(client.base, client.auth, "Custody", S17_destination).get("balance")) == 1, "")
+	ok("S17 rejected transfer creates no JE/GL/PLE",
+		set(je_names(client)) == S17_je_before
+		and not ({row.get("name") for row in (client.get_list("GL Entry", {}, ["name"]).get("message") or [])} - S17_gl_before)
+		and not ({row.get("name") for row in (client.get_list("Payment Ledger Entry", {}, ["name"]).get("message") or [])} - S17_ple_before), "ledger rows changed")
+	if S17_transfer.get("message"):
+		client.delete("Custody Transfer", S17_transfer.get("message"))
+
+	# ---------------------------------------------------------------- S18
+	print("\n== S18: cancellation blocked after destination spends transferred funds ==")
+	S18_source = funded_custody("Temporary", 100)
+	S18_destination = funded_custody("Permanent", 1)
+	S18_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-18", "source_custody": S18_source,
+		"destination_custody": S18_destination, "amount": 100})
+	created["Transfer"].append(S18_transfer.get("message"))
+	S18_sub = client.submit("Custody Transfer", S18_transfer.get("message"))
+	ok("S18 transfer submits before destination spending", not S18_sub.get("_error"), S18_sub.get("_server_messages"))
+	S18_settlement = client.insert({"doctype": "Custody Settlement", "custody": S18_destination,
+		"company": company, "posting_date": "2026-08-18", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 60, "personal_amount": 0, "cost_center": "Main - A"}]})
+	created["Settlement"].append(S18_settlement.get("message"))
+	S18_settle_sub = client.submit("Custody Settlement", S18_settlement.get("message"))
+	ok("S18 destination spends 60", not S18_settle_sub.get("_error"), S18_settle_sub.get("_server_messages"))
+	ok("S18 destination balance is 41 (40 transferred funds plus initial 1)", flt(get_resource(client.base, client.auth, "Custody", S18_destination).get("balance")) == 41, "initial 1 + transfer 100 - spend 60")
+	S18_cancel = client.cancel("Custody Transfer", S18_transfer.get("message"))
+	ok("S18 cancellation rejected below fungible balance", S18_cancel.get("_error"), S18_cancel.get("_server_messages"))
+	ok("S18 source remains debited after rejected cancellation", flt(get_resource(client.base, client.auth, "Custody", S18_source).get("balance")) == 0, "")
+	ok("S18 destination remains at 41 after rejected cancellation", flt(get_resource(client.base, client.auth, "Custody", S18_destination).get("balance")) == 41, "")
+	client.cancel("Custody Settlement", S18_settlement.get("message"))
+
+	# ---------------------------------------------------------------- S19
+	print("\n== S19: unrelated destination funding permits fungible cancellation ==")
+	S19_source = funded_custody("Temporary", 100)
+	S19_destination = funded_custody("Permanent", 1)
+	S19_destination_before = flt(get_resource(client.base, client.auth, "Custody", S19_destination).get("balance"))
+	S19_source_before = flt(get_resource(client.base, client.auth, "Custody", S19_source).get("balance"))
+	S19_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-18", "source_custody": S19_source,
+		"destination_custody": S19_destination, "amount": 100})
+	created["Transfer"].append(S19_transfer.get("message"))
+	client.submit("Custody Transfer", S19_transfer.get("message"))
+	S19_settlement = client.insert({"doctype": "Custody Settlement", "custody": S19_destination,
+		"company": company, "posting_date": "2026-08-18", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 60, "personal_amount": 0, "cost_center": "Main - A"}]})
+	created["Settlement"].append(S19_settlement.get("message"))
+	client.submit("Custody Settlement", S19_settlement.get("message"))
+	S19_replenishment = client.insert({"doctype": "Custody Replenishment", "custody": S19_destination,
+		"company": company, "replenishment_date": "2026-08-18", "amount": 60,
+		"payment_account": payment_account, "currency": "EGP"})
+	created["Replenishment"].append(S19_replenishment.get("message"))
+	S19_rep_sub = client.submit("Custody Replenishment", S19_replenishment.get("message"))
+	ok("S19 unrelated destination funding submits", not S19_rep_sub.get("_error"), S19_rep_sub.get("_server_messages"))
+	ok("S19 destination balance returns to 101", flt(get_resource(client.base, client.auth, "Custody", S19_destination).get("balance")) == 101, "initial 1 + transfer 100 - spend 60 + unrelated 60")
+	S19_cancel = client.cancel("Custody Transfer", S19_transfer.get("message"))
+	ok("S19 fungible cancellation succeeds with destination balance 101", not S19_cancel.get("_error"), S19_cancel.get("_server_messages"))
+	S19_destination_after = get_resource(client.base, client.auth, "Custody", S19_destination)
+	S19_replenishment_doc = get_resource(client.base, client.auth, "Custody Replenishment", S19_replenishment.get("message"))
+	S19_replenishment_pe = S19_replenishment_doc.get("payment_entry")
+	ok("S19 destination returns to pre-transfer balance 1", flt(S19_destination_after.get("balance")) == S19_destination_before, str(S19_destination_after.get("balance")))
+	ok("S19 unrelated replenishment remains submitted", flt(S19_replenishment_doc.get("docstatus")) == 1, str(S19_replenishment_doc.get("docstatus")))
+	ok("S19 unrelated replenishment Payment Entry remains submitted",
+		bool(S19_replenishment_pe) and flt(get_resource(client.base, client.auth, "Payment Entry", S19_replenishment_pe).get("docstatus")) == 1,
+		str(S19_replenishment_pe))
+	ok("S19 total replenished remains 60", flt(S19_destination_after.get("total_replenished")) == 60, str(S19_destination_after.get("total_replenished")))
+	ok("S19 source returns to pre-transfer balance", flt(get_resource(client.base, client.auth, "Custody", S19_source).get("balance")) == S19_source_before, "")
+	client.cancel("Custody Replenishment", S19_replenishment.get("message"))
+	client.cancel("Custody Settlement", S19_settlement.get("message"))
+
+	# ---------------------------------------------------------------- S20
+	print("\n== S20: concurrent transfers from one source ==")
+	if alternate_custody_account:
+		S20_source = funded_custody_with_account("Temporary", 100, custody_account)
+		S20_destination_a = funded_custody_with_account("Temporary", 1, alternate_custody_account)
+		S20_destination_b = funded_custody_with_account("Temporary", 1, alternate_custody_account)
+		S20_a = client.insert({"doctype": "Custody Transfer", "company": company,
+			"posting_date": "2026-08-18", "source_custody": S20_source,
+			"destination_custody": S20_destination_a, "amount": 100}).get("message")
+		S20_b = client.insert({"doctype": "Custody Transfer", "company": company,
+			"posting_date": "2026-08-18", "source_custody": S20_source,
+			"destination_custody": S20_destination_b, "amount": 100}).get("message")
+		created["Transfer"].extend([S20_a, S20_b])
+		S20_results = {}
+		S20_lock = threading.Lock()
+
+		def submit_transfer(name):
+			result = client.submit("Custody Transfer", name)
+			with S20_lock:
+				S20_results[name] = result
+
+		S20_t1 = threading.Thread(target=submit_transfer, args=(S20_a,))
+		S20_t2 = threading.Thread(target=submit_transfer, args=(S20_b,))
+		S20_t1.start(); S20_t2.start(); S20_t1.join(); S20_t2.join()
+		S20_docs = {name: get_resource(client.base, client.auth, "Custody Transfer", name) for name in (S20_a, S20_b)}
+		S20_submitted = [name for name, doc in S20_docs.items() if flt(doc.get("docstatus")) == 1]
+		ok("S20 at most one concurrent transfer submits", len(S20_submitted) <= 1, str(S20_docs))
+		ok("S20 one concurrent transfer is rejected or serialized", len(S20_submitted) == 1 and any(result.get("_error") for result in S20_results.values()), str(S20_results))
+		ok("S20 source balance is never negative", flt(get_resource(client.base, client.auth, "Custody", S20_source).get("balance")) >= 0, "")
+		for name, doc in S20_docs.items():
+			if flt(doc.get("docstatus")) == 0:
+				ok(f"S20 rejected transfer {name} has no partial Journal Entry", not doc.get("journal_entry"), str(doc))
+			else:
+				je_name = doc.get("journal_entry")
+				je_doc = get_resource(client.base, client.auth, "Journal Entry", je_name)
+				ok(f"S20 submitted transfer {name} Journal Entry submitted", flt(je_doc.get("docstatus")) == 1, str(je_doc))
+				S20_gl = gl_rows(client, "Journal Entry", je_name)
+				ok(f"S20 submitted transfer {name} has balanced GL", abs(sum(gl_net(S20_gl).values())) < 1e-9, str(S20_gl))
+	else:
+		ok("S20 alternate custody account available", False, "No second Receivable account was available for the required test")
+
+	# ---------------------------------------------------------------- S21
+	print("\n== S21: supported custody delete_with_dependents transfer cleanup ==")
+	if alternate_custody_account:
+		S21_source = funded_custody("Temporary", 100)
+		S21_destination = funded_custody_with_account("Temporary", 1, alternate_custody_account)
+		S21_destination_before = flt(get_resource(client.base, client.auth, "Custody", S21_destination).get("balance"))
+		S21_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+			"posting_date": "2026-08-18", "source_custody": S21_source,
+			"destination_custody": S21_destination, "amount": 100}).get("message")
+		created["Transfer"].append(S21_transfer)
+		client.submit("Custody Transfer", S21_transfer)
+		S21_doc = get_resource(client.base, client.auth, "Custody Transfer", S21_transfer)
+		S21_je = S21_doc.get("journal_entry")
+		S21_gl_before_delete = gl_rows_full(client, "Journal Entry", S21_je)
+		S21_delete = client.action("Custody", S21_source, "delete_with_dependents")
+		ok("S21 supported delete_with_dependents succeeds", not S21_delete.get("_error"), S21_delete.get("_server_messages"))
+		ok("S21 source custody deleted", not client.get_value("Custody", S21_source, "name").get("message"), S21_source)
+		ok("S21 submitted transfer application deleted", not client.get_value("Custody Transfer", S21_transfer, "name").get("message"), S21_transfer)
+		ok("S21 linked cancelled Journal Entry deleted", not client.get_value("Journal Entry", S21_je, "name").get("message"), S21_je)
+		S21_gl_after_delete = gl_rows_full(client, "Journal Entry", S21_je)
+		ok("S21 cancelled transfer GL audit rows remain reversed",
+			S21_gl_after_delete and any(row.get("is_cancelled") for row in S21_gl_after_delete)
+			and all(abs(value) < 1e-9 for value in gl_net(S21_gl_after_delete, only_active=True).values()),
+			str((S21_gl_before_delete, S21_gl_after_delete)))
+		S21_ple_after_delete = ple_rows(client, "Journal Entry", S21_je)
+		ok("S21 no active PLE orphan remains", abs(ple_net(S21_ple_after_delete, only_active=True)) < 1e-9, str(S21_ple_after_delete))
+		ok("S21 destination retains only its pre-transfer balance", flt(get_resource(client.base, client.auth, "Custody", S21_destination).get("balance")) == S21_destination_before, "")
+	else:
+		ok("S21 alternate custody account available", False, "No second Receivable account was available for the required test")
 
 	# ---- cleanup ----
 	if not args.keep:

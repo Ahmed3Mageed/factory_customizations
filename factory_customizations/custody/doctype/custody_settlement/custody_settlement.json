@@ -27,6 +27,8 @@
   "employee_payable_account",
   "balance_before",
   "balance_after",
+  "multi_custody_section",
+  "funding_allocations",
   "status",
   "remarks",
   "amended_from"
@@ -189,6 +191,19 @@
    "label": "Custody Balance After",
    "options": "currency",
    "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "multi_custody_section",
+   "fieldtype": "Section Break",
+   "label": "Multi-Custody Funding (Optional)"
+  },
+  {
+   "fieldname": "funding_allocations",
+   "fieldtype": "Table",
+   "label": "Funding Allocations",
+   "no_copy": 1,
+   "options": "Custody Settlement Funding Allocation"
   },
   {
    "default": "Draft",

@@ -49,6 +49,7 @@ DEPENDENT_DOCTYPES = [
 	"Custody Return",
 	"Custody Replenishment",
 	"Custody Settlement",
+	"Custody Transfer",
 ]
 
 
@@ -180,31 +181,71 @@ def get_total_reimbursed_submitted(custody_name):
 
 
 def get_custody_totals(custody_name):
-	"""Totals from submitted Custody Settlements for a custody.
+	"""Custody-funded consumption + personal/debit totals for a custody.
 
-	Returns dict with custody_consumed, total_personal, total_debit.
+	``custody_consumed`` is the amount actually drawn from this custody across
+	all submitted settlements:
+
+	* multi-custody settlements: the sum of their ``Custody Settlement Funding
+	  Allocation`` rows that point at this custody;
+	* single-custody settlements (no allocation rows): their ``custody_consumed``
+	  where this custody is the settlement's primary custody.
+
+	``transfer_in`` and ``transfer_out`` are submitted transfer movements. They
+	are calculated from transfer documents rather than GL entries so same-account
+	transfers remain visible in the subledger.
+
+	``total_personal`` and ``total_debit`` are settlement-level fields and are
+	attributed to the settlement's *primary* custody (see Phase 3.1 decision:
+	personal funding is reimbursable only through the primary custody). They are
+	0 for a custody that only ever appears as a secondary allocation target.
 	"""
 	return frappe.db.sql(
-		"""select
-			ifnull(sum(total_debit - total_personal), 0) as custody_consumed,
-			ifnull(sum(total_personal), 0) as total_personal,
-			ifnull(sum(total_debit), 0) as total_debit
-		from `tabCustody Settlement`
-		where custody = %s and docstatus = 1""",
-		custody_name,
+		"""
+		select
+			( select ifnull(sum(alloc.amount), 0)
+			  from `tabCustody Settlement Funding Allocation` alloc
+			  inner join `tabCustody Settlement` ms on ms.name = alloc.parent
+			  where alloc.custody = %s and ms.docstatus = 1 )
+			+
+			( select ifnull(sum(s.custody_consumed), 0)
+			  from `tabCustody Settlement` s
+			  where s.custody = %s and s.docstatus = 1
+			    and not exists (
+			        select 1 from `tabCustody Settlement Funding Allocation` a
+			        where a.parent = s.name
+			    ) )
+			as custody_consumed,
+			( select ifnull(sum(s.total_personal), 0)
+			  from `tabCustody Settlement` s
+			  where s.custody = %s and s.docstatus = 1 ) as total_personal,
+			( select ifnull(sum(s.total_debit), 0)
+			  from `tabCustody Settlement` s
+			  where s.custody = %s and s.docstatus = 1 ) as total_debit,
+			( select ifnull(sum(t.amount), 0)
+			  from `tabCustody Transfer` t
+			  where t.destination_custody = %s and t.docstatus = 1 ) as transfer_in,
+			( select ifnull(sum(t.amount), 0)
+			  from `tabCustody Transfer` t
+			  where t.source_custody = %s and t.docstatus = 1 ) as transfer_out
+		""",
+		(custody_name, custody_name, custody_name, custody_name, custody_name, custody_name),
 		as_dict=True,
 	)[0]
 
 
 def get_current_balance(custody_name):
 	"""Current effective custody balance from the complete lifecycle
-	(Funded + Replenishments - Settlements(custody portion) - Returns)."""
+	(Funded + Replenishments + Transfer In - Settlements(custody portion)
+	- Returns - Transfer Out)."""
 	totals = get_custody_totals(custody_name)
 	return (
 		flt(get_funded_amount(custody_name))
 		+ get_submitted_replenished_amount(custody_name)
+		+ flt(totals.transfer_in)
 		- totals.custody_consumed
 		- get_total_returned_amount(custody_name)
+		- flt(totals.transfer_out)
 	)
 
 
@@ -241,14 +282,23 @@ def get_dependent_documents(custody_name, include_draft=False):
 	"""Return all app-owned documents linked to a custody via explicit link fields.
 
 	Returns an ordered dict in reverse-accounting order (dependencies first):
-	reimbursements -> returns -> replenishments -> settlements.
+	reimbursements -> returns -> replenishments -> settlements -> transfers.
 	"""
 	result = {}
 	for doctype in DEPENDENT_DOCTYPES:
-		filters = {"custody": custody_name}
+		filters = {}
 		if not include_draft:
 			filters["docstatus"] = ["in", [1, 2]]
-		result[doctype] = frappe.get_all(doctype, filters=filters, pluck="name")
+		if doctype == "Custody Transfer":
+			result[doctype] = frappe.get_all(
+				doctype,
+				filters=filters,
+				or_filters={"source_custody": custody_name, "destination_custody": custody_name},
+				pluck="name",
+			)
+		else:
+			filters["custody"] = custody_name
+			result[doctype] = frappe.get_all(doctype, filters=filters, pluck="name")
 	return result
 
 
@@ -263,7 +313,16 @@ def cancel_dependent_documents(custody_name):
 	Runs inside the caller's transaction; any failure aborts the whole cascade."""
 	lock_custody(custody_name)
 	for doctype in DEPENDENT_DOCTYPES:
-		for name in frappe.get_all(doctype, filters={"custody": custody_name, "docstatus": 1}, pluck="name"):
+		if doctype == "Custody Transfer":
+			names = frappe.get_all(
+				doctype,
+				filters={"docstatus": 1},
+				or_filters={"source_custody": custody_name, "destination_custody": custody_name},
+				pluck="name",
+			)
+		else:
+			names = frappe.get_all(doctype, filters={"custody": custody_name, "docstatus": 1}, pluck="name")
+		for name in names:
 			doc = frappe.get_doc(doctype, name)
 			doc.cancel()
 

@@ -51,9 +51,18 @@ def create_roles():
 
 
 def create_custody_settings():
-	"""Create a default Custody Settings record if none exists."""
+	"""Create a default Custody Settings record if none exists, and ensure feature
+	defaults are applied to an existing record (idempotent). The JSON default only
+	applies when the record is first created, so an explicit set is needed for
+	records that pre-date a newly added Check field."""
 	if not frappe.db.exists("Custody Settings", "Custody Settings"):
 		frappe.get_doc({"doctype": "Custody Settings"}).insert(ignore_permissions=True)
+	if frappe.db.get_single_value("Custody Settings", "allow_multi_custody_settlement") is None:
+		frappe.db.set_single_value("Custody Settings", "allow_multi_custody_settlement", 1)
+	if frappe.db.get_single_value("Custody Settings", "allow_cross_employee_transfer") is None:
+		frappe.db.set_single_value("Custody Settings", "allow_cross_employee_transfer", 0)
+	if frappe.db.get_single_value("Custody Settings", "require_transfer_approval") is None:
+		frappe.db.set_single_value("Custody Settings", "require_transfer_approval", 0)
 
 
 def create_custom_fields():

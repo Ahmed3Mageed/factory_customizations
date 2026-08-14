@@ -5,11 +5,38 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
+   "features_section",
+   "allow_multi_custody_settlement",
+   "allow_cross_employee_transfer",
+   "require_transfer_approval",
   "defaults_section",
   "defaults",
   "custody_settings_help"
  ],
  "fields": [
+  {
+   "fieldname": "features_section",
+   "fieldtype": "Section Break",
+   "label": "Features"
+  },
+   {
+    "default": "1",
+   "fieldname": "allow_multi_custody_settlement",
+   "fieldtype": "Check",
+    "label": "Allow Multi-Custody Settlement"
+   },
+   {
+    "default": "0",
+    "fieldname": "allow_cross_employee_transfer",
+    "fieldtype": "Check",
+    "label": "Allow Cross-Employee Transfer"
+   },
+   {
+    "default": "0",
+    "fieldname": "require_transfer_approval",
+    "fieldtype": "Check",
+    "label": "Require Transfer Approval"
+   },
   {
    "fieldname": "defaults_section",
    "fieldtype": "Section Break",

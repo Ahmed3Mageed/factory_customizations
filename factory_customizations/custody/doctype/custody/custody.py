@@ -128,6 +128,8 @@ class Custody(Document):
 				"total_returned": 0,
 				"total_personal": 0,
 				"total_replenished": 0,
+				"total_transferred_in": 0,
+				"total_transferred_out": 0,
 			}
 		totals = get_custody_totals(self.name)
 		return {
@@ -136,6 +138,8 @@ class Custody(Document):
 			"total_returned": flt(get_total_returned_amount(self.name)),
 			"total_personal": flt(totals.total_personal),
 			"total_replenished": flt(get_submitted_replenished_amount(self.name)),
+			"total_transferred_in": flt(totals.transfer_in),
+			"total_transferred_out": flt(totals.transfer_out),
 		}
 
 	# ------------------------------------------------------------------
@@ -202,6 +206,14 @@ class Custody(Document):
 			"Custody Settlement", filters={"custody": self.name, "docstatus": 1}, pluck="name"
 		)
 
+	def get_submitted_transfers(self):
+		return frappe.get_all(
+			"Custody Transfer",
+			filters={"docstatus": 1},
+			or_filters={"source_custody": self.name, "destination_custody": self.name},
+			pluck="name",
+		)
+
 	def cascade_cancel_dependents(self):
 		"""Cancel all submitted dependents (each cancels its own PE/JE) inside this transaction."""
 		cancel_dependent_documents(self.name)
@@ -256,6 +268,13 @@ class Custody(Document):
 		for doctype in ("Custody Reimbursement", "Custody Return", "Custody Replenishment"):
 			for name in frappe.get_all(doctype, filters={"custody": self.name}, pluck="name"):
 				frappe.delete_doc(doctype, name)
+		for name in frappe.get_all(
+			"Custody Transfer",
+			filters={"docstatus": ["in", [0, 2]]},
+			or_filters={"source_custody": self.name, "destination_custody": self.name},
+			pluck="name",
+		):
+			frappe.delete_doc("Custody Transfer", name, force=True, ignore_missing=True)
 		for name in frappe.get_all("Custody Settlement", filters={"custody": self.name}, pluck="name"):
 			frappe.delete_doc("Custody Settlement", name, force=True, ignore_missing=True)
 
@@ -286,6 +305,17 @@ class Custody(Document):
 			frappe.db.set_value("Custody Request", self.custody_request, "custody", "")
 			self.db_set("custody_request", "")
 
+		# Frappe checks Link fields before invoking Custody.on_trash. Remove
+		# cancelled/draft transfers here so their source/destination links do not
+		# block deletion of the custody parent.
+		for name in frappe.get_all(
+			"Custody Transfer",
+			filters={"docstatus": ["in", [0, 2]]},
+			or_filters={"source_custody": self.name, "destination_custody": self.name},
+			pluck="name",
+		):
+			frappe.delete_doc("Custody Transfer", name, force=True, ignore_missing=True)
+
 		frappe.delete_doc("Custody", self.name)
 		return True
 
@@ -293,15 +323,33 @@ class Custody(Document):
 	# Settlement linkage
 	# ------------------------------------------------------------------
 
-	def add_settlement_history(self, settlement):
-		"""Append a history row (called by Custody Settlement on_submit/on_cancel)."""
+	def add_settlement_history(self, settlement, consumed_override=None):
+		"""Append a history row (called by Custody Settlement on_submit/on_cancel).
+
+		For multi-custody settlements, the caller passes the per-custody amount via
+		``consumed_override``. Personal funding is attributed only to the
+		settlement's primary custody (Phase 3.1 decision)."""
 		history = self.append("settlement_history", {})
 		history.settlement = settlement.name
 		history.posting_date = settlement.posting_date
 		history.total_debit = settlement.total_debit
-		history.custody_consumed = settlement.custody_consumed
-		history.personal = settlement.total_personal
+		history.custody_consumed = (
+			consumed_override if consumed_override is not None else settlement.custody_consumed
+		)
+		history.personal = (
+			settlement.total_personal if self.name == settlement.custody else 0
+		)
 		history.returned = 0
+		history.balance_after = get_custody_balance(self.name)
+		history.save()
+		return history
+
+	def add_transfer_history(self, transfer, direction):
+		history = self.append("settlement_history", {})
+		history.transfer = transfer.name
+		history.posting_date = transfer.posting_date
+		history.transfer_direction = direction
+		history.transfer_amount = transfer.amount
 		history.balance_after = get_custody_balance(self.name)
 		history.save()
 		return history
@@ -309,6 +357,11 @@ class Custody(Document):
 	def remove_settlement_history(self, settlement_name):
 		for row in list(self.get("settlement_history") or []):
 			if row.settlement == settlement_name:
+				row.delete()
+
+	def remove_transfer_history(self, transfer_name):
+		for row in list(self.get("settlement_history") or []):
+			if row.transfer == transfer_name:
 				row.delete()
 
 	def update_custody_status(self):
@@ -329,7 +382,7 @@ class Custody(Document):
 			if balance == 0 and self.status not in ("Settled",):
 				self.db_set("status", "Settled")
 			elif balance != 0:
-				new_status = "Partially Settled" if totals.custody_consumed else "Issued"
+				new_status = "Partially Settled" if (totals.custody_consumed or totals.transfer_out) else "Issued"
 				if new_status != self.status:
 					self.db_set("status", new_status)
 
