@@ -9,7 +9,7 @@ from frappe.utils import flt, getdate
 from factory_customizations.accounting.custody_accounting import (
 	cancel_payment_entry,
 	get_current_balance,
-	lock_custody,
+	lock_custodies,
 	submit_payment_entry,
 	validate_payment_account,
 )
@@ -23,7 +23,7 @@ class CustodyReturn(Document):
 		self.validate_return_to_account()
 
 	def before_submit(self):
-		lock_custody(self.custody)
+		lock_custodies([self.custody])
 		self.validate_available_balance()
 
 	def on_submit(self):
@@ -31,6 +31,7 @@ class CustodyReturn(Document):
 		self.update_custody_status()
 
 	def on_cancel(self):
+		lock_custodies([self.custody])
 		cancel_payment_entry(self.payment_entry)
 		self.db_set({"payment_entry": "", "status": "Cancelled"})
 		self.update_custody_status()

@@ -12,7 +12,7 @@ from factory_customizations.accounting.custody_accounting import (
 	get_default_account,
 	get_reference_meta,
 	get_reference_outstanding as _get_ref_outstanding,
-	lock_custody,
+	lock_custodies,
 	make_amount_fields,
 	validate_employee_payable_account,
 	validate_party,
@@ -32,11 +32,11 @@ class CustodySettlement(AccountsController):
 
 	def before_submit(self):
 		# Row-lock EVERY involved custody (primary + all allocation custodies) in a
-		# consistent, sorted order so concurrent settlements cannot double-spend a
-		# custody and so two settlements locking overlapping custody sets cannot
-		# deadlock. Balances are re-validated AFTER the locks are acquired.
-		for custody_name in sorted(self._get_involved_custodies()):
-			lock_custody(custody_name)
+		# consistent, sorted, deduplicated order so concurrent settlements cannot
+		# double-spend a custody and so two settlements locking overlapping custody
+		# sets cannot deadlock. Balances are re-validated AFTER the locks are
+		# acquired.
+		lock_custodies(self._get_involved_custodies())
 		self.validate_balance_availability()
 
 	def on_submit(self):
@@ -54,6 +54,12 @@ class CustodySettlement(AccountsController):
 		# Reversing the GL entries (and the linked Payment Ledger rows) restores the
 		# Purchase Invoice outstanding and the custody balance in one standard step.
 		from erpnext.accounts.general_ledger import make_reverse_gl_entries
+
+		# Serialize against concurrent balance mutations on every involved custody
+		# (primary + allocation custodies) in deterministic sorted order, exactly
+		# as submit does. The transaction already holds these rows when this runs
+		# inside a custody cancellation cascade (the closure was pre-locked).
+		lock_custodies(self._get_involved_custodies())
 
 		# A source accounting document is always back-linked by its own ledger rows,
 		# so the standard cancel back-link guard would otherwise refuse the cancel.

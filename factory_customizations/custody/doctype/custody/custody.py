@@ -12,11 +12,12 @@ from factory_customizations.accounting.custody_accounting import (
 	cancel_dependent_documents,
 	cancel_payment_entry,
 	get_custody_balance,
+	get_custody_dependency_closure,
 	get_custody_totals,
 	get_default_account,
 	get_submitted_replenished_amount,
 	get_total_returned_amount,
-	lock_custody,
+	lock_custodies,
 	submit_payment_entry,
 	validate_custody_account,
 	validate_employee_payable_account,
@@ -153,7 +154,7 @@ class Custody(Document):
 		Party: Employee | Account Paid To: Custody Account | Paid From: Bank/Cash.
 		"""
 		self.check_permission("write")
-		lock_custody(self.name)
+		lock_custodies([self.name])
 		if self.docstatus != 1:
 			frappe.throw(_("Only a submitted custody can be funded."))
 		if self.status != "Awaiting Funding":
@@ -293,7 +294,7 @@ class Custody(Document):
 		frappe.delete_doc below) which calls delete_dependent_documents.
 		"""
 		self.check_permission("delete")
-		lock_custody(self.name)
+		lock_custodies(get_custody_dependency_closure(self.name))
 
 		if self.docstatus == 1:
 			# on_cancel cascades: Reimbursement -> Return -> Replenishment -> Settlement -> Funding PE

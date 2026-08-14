@@ -10,7 +10,7 @@ from factory_customizations.accounting.custody_accounting import (
 	cancel_payment_entry,
 	get_total_personal_submitted,
 	get_total_reimbursed_submitted,
-	lock_custody,
+	lock_custodies,
 	submit_payment_entry,
 	validate_payment_account,
 )
@@ -24,7 +24,7 @@ class CustodyReimbursement(Document):
 		self.validate_payment_account()
 
 	def before_submit(self):
-		lock_custody(self.custody)
+		lock_custodies([self.custody])
 		self.validate_personal_funding_available()
 
 	def on_submit(self):
@@ -32,6 +32,7 @@ class CustodyReimbursement(Document):
 		self.update_custody_status()
 
 	def on_cancel(self):
+		lock_custodies([self.custody])
 		cancel_payment_entry(self.payment_entry)
 		self.db_set({"payment_entry": "", "status": "Cancelled"})
 		self.update_custody_status()

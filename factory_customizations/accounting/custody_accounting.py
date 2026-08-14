@@ -274,6 +274,20 @@ def lock_custody(custody_name):
 	frappe.db.get_value("Custody", custody_name, "name", for_update=True)
 
 
+def lock_custodies(custody_names):
+	"""Acquire FOR UPDATE row locks on every given custody in a deterministic,
+	deduplicated, ascending order.
+
+	Sorted acquisition is the deadlock-free protocol for transactions that touch
+	overlapping custody sets: any two transactions locking the same rows always
+	acquire them in the same order, so they serialize instead of deadlocking.
+	Balances must be re-validated AFTER the locks are acquired.
+
+	Call inside the same transaction that will mutate the custody balances."""
+	for custody_name in sorted({name for name in (custody_names or []) if name}):
+		lock_custody(custody_name)
+
+
 # ---------------------------------------------------------------------------
 # Dependency discovery (Phase 2 - explicit links only, never text matching)
 # ---------------------------------------------------------------------------
@@ -306,12 +320,62 @@ def get_submitted_dependents(custody_name):
 	return get_dependent_documents(custody_name, include_draft=False)
 
 
+def get_custody_dependency_closure(custody_name):
+	"""Complete set of custody rows mutated when ``custody_name`` is cancelled or
+	deleted.
+
+	The cascade cancels every submitted dependent document (settlements,
+	replenishments, returns, reimbursements, transfers). Each dependent touches
+	more than its own ``custody`` field on the way out: a multi-custody
+	settlement refreshes the status/history of every allocation custody, and a
+	transfer refreshes both legs. Locking the full closure up front - instead of
+	acquiring locks incrementally as each dependent is cancelled - guarantees
+	two overlapping cascades serialize on the shared rows instead of deadlocking.
+
+	Returns a set of custody names; always includes ``custody_name`` itself.
+	"""
+	closure = {custody_name}
+	if not custody_name:
+		return closure
+
+	# Multi-custody settlements where this custody is the primary: each cancels
+	# into every allocation custody's rows (history + status refresh).
+	for settlement in frappe.get_all(
+		"Custody Settlement",
+		filters={"custody": custody_name, "docstatus": 1},
+		pluck="name",
+	):
+		for allocation_custody in frappe.get_all(
+			"Custody Settlement Funding Allocation",
+			filters={"parent": settlement},
+			pluck="custody",
+		):
+			if allocation_custody:
+				closure.add(allocation_custody)
+
+	# Transfers touching this custody on either leg: cancelling them refreshes
+	# both source and destination custody rows.
+	for transfer in frappe.get_all(
+		"Custody Transfer",
+		filters={"docstatus": 1},
+		or_filters={"source_custody": custody_name, "destination_custody": custody_name},
+		fields=["source_custody", "destination_custody"],
+	):
+		closure.update([transfer.source_custody, transfer.destination_custody])
+
+	return {name for name in closure if name}
+
+
 def cancel_dependent_documents(custody_name):
 	"""Cancel every submitted app-owned dependent document in reverse accounting order.
 
 	Each dependent document's own on_cancel cancels its Payment Entry / Journal Entry.
-	Runs inside the caller's transaction; any failure aborts the whole cascade."""
-	lock_custody(custody_name)
+	Runs inside the caller's transaction; any failure aborts the whole cascade.
+
+	The complete dependency closure (see get_custody_dependency_closure) is
+	pre-locked in deterministic sorted order so the cascade never acquires row
+	locks incrementally while cancelling dependents."""
+	lock_custodies(get_custody_dependency_closure(custody_name))
 	for doctype in DEPENDENT_DOCTYPES:
 		if doctype == "Custody Transfer":
 			names = frappe.get_all(

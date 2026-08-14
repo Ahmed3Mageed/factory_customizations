@@ -8,7 +8,7 @@ from frappe.utils import flt, getdate
 
 from factory_customizations.accounting.custody_accounting import (
 	get_current_balance,
-	lock_custody,
+	lock_custodies,
 	make_amount_fields,
 	validate_custody_account,
 )
@@ -21,8 +21,7 @@ class CustodyTransfer(Document):
 		self.validate_amount()
 
 	def before_submit(self):
-		for custody_name in self._involved_custodies():
-			lock_custody(custody_name)
+		lock_custodies(self._involved_custodies())
 		self.load_and_validate_custodies()
 		self.validate_amount()
 		self.validate_source_balance()
@@ -36,8 +35,7 @@ class CustodyTransfer(Document):
 	def on_cancel(self):
 		self.source = frappe.get_doc("Custody", self.source_custody)
 		self.destination = frappe.get_doc("Custody", self.destination_custody)
-		for custody_name in self._involved_custodies():
-			lock_custody(custody_name)
+		lock_custodies(self._involved_custodies())
 
 		# Frappe sets this document to Cancelled before calling on_cancel, so the
 		# active transfer is already excluded from the calculated balance. Funds are

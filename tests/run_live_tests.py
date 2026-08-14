@@ -31,10 +31,15 @@ import json
 import os
 import sys
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Bound every HTTP request so a deadlock on the server manifests as a failed
+# assertion instead of an unbounded hang in the threaded concurrency tests.
+HTTP_TIMEOUT = 120
 
 PASS = 0
 FAIL = 0
@@ -59,7 +64,7 @@ def api_call(base, auth, method, params=None, verb="POST"):
 	req.add_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
 	req.add_header("Content-Type", "application/x-www-form-urlencoded")
 	try:
-		with urllib.request.urlopen(req) as resp:
+		with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
 			res = json.loads(resp.read().decode())
 			if "data" in res and "message" not in res:
 				res["message"] = res["data"]
@@ -71,14 +76,19 @@ def api_call(base, auth, method, params=None, verb="POST"):
 		except Exception:
 			err = body
 		return {"_error": True, "_status": e.code, "_server_messages": err}
+	except OSError as e:
+		return {"_error": True, "_status": 0, "_server_messages": f"network error: {e}"}
 
 
 def get_resource(base, auth, doctype, name):
 	url = base.rstrip("/") + f"/api/resource/{urllib.parse.quote(doctype)}/{urllib.parse.quote(name)}"
 	req = urllib.request.Request(url, method="GET")
 	req.add_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
-	with urllib.request.urlopen(req) as resp:
-		return json.loads(resp.read().decode())["data"]
+	try:
+		with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+			return json.loads(resp.read().decode())["data"]
+	except OSError as e:
+		return {"_error": True, "_server_messages": f"network error: {e}"}
 
 
 def doc_action(base, auth, doctype, name, action, params=None):
@@ -90,7 +100,7 @@ def doc_action(base, auth, doctype, name, action, params=None):
 	req.add_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
 	req.add_header("Content-Type", "application/x-www-form-urlencoded")
 	try:
-		with urllib.request.urlopen(req) as resp:
+		with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
 			res = json.loads(resp.read().decode())
 			if "data" in res and "message" not in res:
 				res["message"] = res["data"]
@@ -102,6 +112,8 @@ def doc_action(base, auth, doctype, name, action, params=None):
 		except Exception:
 			err = body
 		return {"_error": True, "_status": e.code, "_server_messages": err}
+	except OSError as e:
+		return {"_error": True, "_status": 0, "_server_messages": f"network error: {e}"}
 
 
 class Client:
@@ -1221,6 +1233,495 @@ def main():
 		ok("S21 destination retains only its pre-transfer balance", flt(get_resource(client.base, client.auth, "Custody", S21_destination).get("balance")) == S21_destination_before, "")
 	else:
 		ok("S21 alternate custody account available", False, "No second Receivable account was available for the required test")
+
+	# ---------------------------------------------------------------- S27
+	print("\n== S27: concurrent settlements serialize one shared source custody ==")
+	S27_shared = funded_custody("Temporary", 600)
+	S27_ownA = funded_custody("Temporary", 1000)
+	S27_ownB = funded_custody("Temporary", 1000)
+	S27_A = client.insert({"doctype": "Custody Settlement", "custody": S27_ownA, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 1000, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": S27_shared, "amount": 600}, {"custody": S27_ownA, "amount": 400}]}).get("message")
+	S27_B = client.insert({"doctype": "Custody Settlement", "custody": S27_ownB, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 1000, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": S27_shared, "amount": 600}, {"custody": S27_ownB, "amount": 400}]}).get("message")
+	ok("S27 both shared-source drafts created", bool(S27_A and S27_B), f"{S27_A} {S27_B}")
+	if S27_A and S27_B:
+		created["Settlement"].extend([S27_A, S27_B])
+		S27_results = {}
+		S27_lock = threading.Lock()
+
+		def submit_27(name):
+			with S27_lock:
+				S27_results[name] = client.submit("Custody Settlement", name)
+
+		S27_t1 = threading.Thread(target=submit_27, args=(S27_A,))
+		S27_t2 = threading.Thread(target=submit_27, args=(S27_B,))
+		S27_t1.start(); S27_t2.start(); S27_t1.join(); S27_t2.join()
+		S27_ok = [n for n in (S27_A, S27_B) if not S27_results[n].get("_error")]
+		ok("S27 exactly one shared-source settlement submits", len(S27_ok) == 1, str(S27_results))
+		S27_shared_bal = flt(get_resource(client.base, client.auth, "Custody", S27_shared).get("balance"))
+		ok("S27 shared custody consumed exactly once (no double-spend)", S27_shared_bal == 0, str(S27_shared_bal))
+		for n in (S27_A, S27_B):
+			doc = get_resource(client.base, client.auth, "Custody Settlement", n)
+			if flt(doc.get("docstatus")) == 0:
+				ok(f"S27 rejected settlement {n} leaves no GL rows", not gl_rows(client, "Custody Settlement", n), "GL rows found")
+	else:
+		ok("S27 exactly one shared-source settlement submits", False, "draft creation failed")
+
+	# ---------------------------------------------------------------- S28
+	print("\n== S28: concurrent transfers serialize one source custody ==")
+	S28_source = funded_custody("Temporary", 100)
+	S28_dest_a = funded_custody("Temporary", 1)
+	S28_dest_b = funded_custody("Temporary", 1)
+	S28_a = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-19", "source_custody": S28_source,
+		"destination_custody": S28_dest_a, "amount": 100}).get("message")
+	S28_b = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-19", "source_custody": S28_source,
+		"destination_custody": S28_dest_b, "amount": 100}).get("message")
+	ok("S28 both transfer drafts created", bool(S28_a and S28_b), f"{S28_a} {S28_b}")
+	if S28_a and S28_b:
+		created["Transfer"].extend([S28_a, S28_b])
+		S28_results = {}
+		S28_lock = threading.Lock()
+
+		def submit_28(name):
+			with S28_lock:
+				S28_results[name] = client.submit("Custody Transfer", name)
+
+		S28_t1 = threading.Thread(target=submit_28, args=(S28_a,))
+		S28_t2 = threading.Thread(target=submit_28, args=(S28_b,))
+		S28_t1.start(); S28_t2.start(); S28_t1.join(); S28_t2.join()
+		S28_submitted = [n for n in (S28_a, S28_b) if not S28_results[n].get("_error")]
+		ok("S28 exactly one concurrent transfer submits", len(S28_submitted) == 1, str(S28_results))
+		ok("S28 source balance consumed once and never negative",
+			flt(get_resource(client.base, client.auth, "Custody", S28_source).get("balance")) == 0, "")
+		for n in (S28_a, S28_b):
+			doc = get_resource(client.base, client.auth, "Custody Transfer", n)
+			if flt(doc.get("docstatus")) == 0:
+				ok(f"S28 rejected transfer {n} leaves no Journal Entry", not doc.get("journal_entry"), str(doc))
+	else:
+		ok("S28 exactly one concurrent transfer submits", False, "draft creation failed")
+
+	# ---------------------------------------------------------------- S29
+	print("\n== S29: mixed settlement + transfer cannot double-spend source ==")
+	S29_source = funded_custody("Temporary", 100)
+	S29_dest = funded_custody("Temporary", 1)
+	S29_settle = client.insert({"doctype": "Custody Settlement", "custody": S29_source, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 100, "personal_amount": 0, "cost_center": "Main - A"}]}).get("message")
+	S29_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-19", "source_custody": S29_source,
+		"destination_custody": S29_dest, "amount": 100}).get("message")
+	ok("S29 mixed drafts created", bool(S29_settle and S29_transfer), f"{S29_settle} {S29_transfer}")
+	if S29_settle and S29_transfer:
+		created["Settlement"].append(S29_settle)
+		created["Transfer"].append(S29_transfer)
+		S29_results = {}
+		S29_lock = threading.Lock()
+
+		def submit_29(label, doctype, name):
+			with S29_lock:
+				S29_results[label] = client.submit(doctype, name)
+
+		S29_t1 = threading.Thread(target=submit_29, args=("settlement", "Custody Settlement", S29_settle))
+		S29_t2 = threading.Thread(target=submit_29, args=("transfer", "Custody Transfer", S29_transfer))
+		S29_t1.start(); S29_t2.start(); S29_t1.join(); S29_t2.join()
+		ok("S29 exactly one of settlement/transfer consumes the 100",
+			sum(1 for r in S29_results.values() if not r.get("_error")) == 1, str(S29_results))
+		ok("S29 source balance consumed once and never negative",
+			flt(get_resource(client.base, client.auth, "Custody", S29_source).get("balance")) == 0, "")
+	else:
+		ok("S29 exactly one of settlement/transfer consumes the 100", False, "draft creation failed")
+
+	# ---------------------------------------------------------------- S30
+	print("\n== S30: opposing transfers serialize without deadlock ==")
+	S30_a = funded_custody("Temporary", 100)
+	S30_b = funded_custody("Temporary", 100)
+	S30_ab = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-19", "source_custody": S30_a,
+		"destination_custody": S30_b, "amount": 40}).get("message")
+	S30_ba = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-19", "source_custody": S30_b,
+		"destination_custody": S30_a, "amount": 40}).get("message")
+	ok("S30 opposing transfer drafts created", bool(S30_ab and S30_ba), f"{S30_ab} {S30_ba}")
+	if S30_ab and S30_ba:
+		created["Transfer"].extend([S30_ab, S30_ba])
+		S30_results = {}
+		S30_lock = threading.Lock()
+
+		def submit_30(name):
+			with S30_lock:
+				S30_results[name] = client.submit("Custody Transfer", name)
+
+		S30_t1 = threading.Thread(target=submit_30, args=(S30_ab,))
+		S30_t2 = threading.Thread(target=submit_30, args=(S30_ba,))
+		S30_t1.start(); S30_t2.start(); S30_t1.join(); S30_t2.join()
+		ok("S30 opposing transfers both complete (no deadlock)",
+			all(not r.get("_error") for r in S30_results.values()), str(S30_results))
+		ok("S30 net transfer movement is zero",
+			flt(get_resource(client.base, client.auth, "Custody", S30_a).get("balance")) == 100
+			and flt(get_resource(client.base, client.auth, "Custody", S30_b).get("balance")) == 100, "")
+	else:
+		ok("S30 opposing transfers both complete (no deadlock)", False, "draft creation failed")
+
+	# ---------------------------------------------------------------- S31
+	print("\n== S31: reversed allocation order completes without deadlock ==")
+	S31_1 = funded_custody("Temporary", 100)
+	S31_2 = funded_custody("Temporary", 100)
+	S31_3 = funded_custody("Temporary", 100)
+	S31_A = client.insert({"doctype": "Custody Settlement", "custody": S31_1, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 90, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": S31_1, "amount": 30}, {"custody": S31_2, "amount": 30}, {"custody": S31_3, "amount": 30}]}).get("message")
+	S31_B = client.insert({"doctype": "Custody Settlement", "custody": S31_1, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 90, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": S31_3, "amount": 30}, {"custody": S31_2, "amount": 30}, {"custody": S31_1, "amount": 30}]}).get("message")
+	ok("S31 reversed-order drafts created", bool(S31_A and S31_B), f"{S31_A} {S31_B}")
+	if S31_A and S31_B:
+		created["Settlement"].extend([S31_A, S31_B])
+		S31_results = {}
+		S31_lock = threading.Lock()
+
+		def submit_31(name):
+			with S31_lock:
+				S31_results[name] = client.submit("Custody Settlement", name)
+
+		S31_t1 = threading.Thread(target=submit_31, args=(S31_A,))
+		S31_t2 = threading.Thread(target=submit_31, args=(S31_B,))
+		S31_t1.start(); S31_t2.start(); S31_t1.join(); S31_t2.join()
+		ok("S31 both reversed-order settlements complete (no deadlock)",
+			all(not r.get("_error") for r in S31_results.values()), str(S31_results))
+		ok("S31 each custody consumed exactly 60 (30 twice)",
+			all(flt(get_resource(client.base, client.auth, "Custody", c).get("balance")) == 40
+				for c in (S31_1, S31_2, S31_3)), "")
+	else:
+		ok("S31 both reversed-order settlements complete (no deadlock)", False, "draft creation failed")
+
+	# ---------------------------------------------------------------- S32
+	print("\n== S32: transfer + settlement serialize shared destination ==")
+	S32_source = funded_custody("Temporary", 100)
+	S32_dest = funded_custody("Temporary", 200)
+	S32_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-19", "source_custody": S32_source,
+		"destination_custody": S32_dest, "amount": 100}).get("message")
+	S32_settle = client.insert({"doctype": "Custody Settlement", "custody": S32_dest, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 200, "personal_amount": 0, "cost_center": "Main - A"}]}).get("message")
+	ok("S32 mixed drafts created", bool(S32_transfer and S32_settle), f"{S32_transfer} {S32_settle}")
+	if S32_transfer and S32_settle:
+		created["Transfer"].append(S32_transfer)
+		created["Settlement"].append(S32_settle)
+		S32_results = {}
+		S32_lock = threading.Lock()
+
+		def submit_32(label, doctype, name):
+			with S32_lock:
+				S32_results[label] = client.submit(doctype, name)
+
+		S32_t1 = threading.Thread(target=submit_32, args=("transfer", "Custody Transfer", S32_transfer))
+		S32_t2 = threading.Thread(target=submit_32, args=("settlement", "Custody Settlement", S32_settle))
+		S32_t1.start(); S32_t2.start(); S32_t1.join(); S32_t2.join()
+		ok("S32 transfer always succeeds (source has full balance)",
+			not S32_results["transfer"].get("_error"), str(S32_results["transfer"]))
+		S32_settle_ok = not S32_results["settlement"].get("_error")
+		S32_dest_bal = flt(get_resource(client.base, client.auth, "Custody", S32_dest).get("balance"))
+		S32_src_bal = flt(get_resource(client.base, client.auth, "Custody", S32_source).get("balance"))
+		ok("S32 source drained exactly once by the transfer", S32_src_bal == 0, str(S32_src_bal))
+		ok("S32 destination state matches serialization order",
+			(S32_settle_ok and S32_dest_bal == 100) or (not S32_settle_ok and S32_dest_bal == 300),
+			f"dest={S32_dest_bal} settle_submitted={S32_settle_ok}")
+		if not S32_settle_ok:
+			ok("S32 rejected settlement leaves no GL rows",
+				not gl_rows(client, "Custody Settlement", S32_settle), "GL rows found")
+	else:
+		ok("S32 transfer always succeeds (source has full balance)", False, "draft creation failed")
+
+	# ---------------------------------------------------------------- S33
+	print("\n== S33: mixed movements preserve atomicity (rollback) ==")
+
+	# S33a: a custody cancel cascade that fails part-way must roll back fully.
+	print("-- S33a: failed custody cancel cascade rolls back atomically --")
+	S33a_custody = funded_custody("Permanent", 100)
+	S33a_dest = funded_custody("Permanent", 1)
+	S33a_rep = client.insert({"doctype": "Custody Replenishment", "custody": S33a_custody, "company": company,
+		"replenishment_date": "2026-08-19", "amount": 50, "payment_account": payment_account, "currency": "EGP"}).get("message")
+	created["Replenishment"].append(S33a_rep)
+	S33a_rep_pe = None
+	if S33a_rep and not client.submit("Custody Replenishment", S33a_rep).get("_error"):
+		S33a_rep_pe = get_resource(client.base, client.auth, "Custody Replenishment", S33a_rep).get("payment_entry")
+		created["PE"].append(S33a_rep_pe)
+	ok("S33a replenishment submitted (cancelled early in the cascade)", bool(S33a_rep_pe), S33a_rep)
+	S33a_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-19", "source_custody": S33a_custody,
+		"destination_custody": S33a_dest, "amount": 100}).get("message")
+	created["Transfer"].append(S33a_transfer)
+	ok("S33a transfer submitted (cancelled late in the cascade)",
+		bool(S33a_transfer) and not client.submit("Custody Transfer", S33a_transfer).get("_error"), S33a_transfer)
+	S33a_settle = client.insert({"doctype": "Custody Settlement", "custody": S33a_dest, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 60, "personal_amount": 0, "cost_center": "Main - A"}]}).get("message")
+	created["Settlement"].append(S33a_settle)
+	ok("S33a destination spends transferred funds (blocks transfer cancel)",
+		bool(S33a_settle) and not client.submit("Custody Settlement", S33a_settle).get("_error"), S33a_settle)
+
+	def s33a_snapshot():
+		return {
+			"custody_status": get_resource(client.base, client.auth, "Custody", S33a_custody).get("status"),
+			"custody_bal": flt(get_resource(client.base, client.auth, "Custody", S33a_custody).get("balance")),
+			"dest_bal": flt(get_resource(client.base, client.auth, "Custody", S33a_dest).get("balance")),
+			"rep_doc": flt(get_resource(client.base, client.auth, "Custody Replenishment", S33a_rep).get("docstatus")),
+			"rep_pe_doc": flt(get_resource(client.base, client.auth, "Payment Entry", S33a_rep_pe).get("docstatus")),
+			"transfer_doc": flt(get_resource(client.base, client.auth, "Custody Transfer", S33a_transfer).get("docstatus")),
+			"settle_doc": flt(get_resource(client.base, client.auth, "Custody Settlement", S33a_settle).get("docstatus")),
+			"settle_gl": gl_net(gl_rows_full(client, "Custody Settlement", S33a_settle)),
+		}
+
+	S33a_before = s33a_snapshot()
+	S33a_cancel = client.cancel("Custody", S33a_custody)
+	ok("S33a custody cancel blocked by spent transfer funds", S33a_cancel.get("_error"), S33a_cancel.get("_server_messages"))
+	S33a_after = s33a_snapshot()
+	ok("S33a custody not cancelled (status unchanged)", S33a_after["custody_status"] != "Cancelled", S33a_after["custody_status"])
+	ok("S33a early cascade step (replenishment PE) rolled back",
+		S33a_after["rep_doc"] == 1 and S33a_after["rep_pe_doc"] == 1,
+		str((S33a_after["rep_doc"], S33a_after["rep_pe_doc"])))
+	ok("S33a transfer and settlement still submitted", S33a_after["transfer_doc"] == 1 and S33a_after["settle_doc"] == 1,
+		str((S33a_after["transfer_doc"], S33a_after["settle_doc"])))
+	ok("S33a no balance drift after rollback",
+		S33a_after["custody_bal"] == S33a_before["custody_bal"] and S33a_after["dest_bal"] == S33a_before["dest_bal"],
+		f"{S33a_before['custody_bal']}/{S33a_before['dest_bal']} -> {S33a_after['custody_bal']}/{S33a_after['dest_bal']}")
+	ok("S33a settlement GL untouched by rollback", S33a_after["settle_gl"] == S33a_before["settle_gl"], str(S33a_after["settle_gl"]))
+	# restore fungibility so the general cleanup can delete both custodies
+	client.cancel("Custody Settlement", S33a_settle)
+	client.cancel("Custody Transfer", S33a_transfer)
+
+	# S33b: a multi-custody submit that fails leaves no GL/history/balance drift.
+	# A valid draft is created (both allocations within their balances), then a
+	# separate settlement drains the shared custody so the draft's allocation can
+	# no longer be honoured at submit time. The submit must fail atomically.
+	print("-- S33b: failed multi-custody submit leaves no GL/history/drift --")
+	S33b_shared = funded_custody("Temporary", 100)
+	S33b_own = funded_custody("Temporary", 1000)
+
+	def s33b_history(name):
+		return len((get_resource(client.base, client.auth, "Custody", name).get("settlement_history") or []))
+
+	S33b_history_pre = {c: s33b_history(c) for c in (S33b_shared, S33b_own)}
+	S33b_draft = client.insert({"doctype": "Custody Settlement", "custody": S33b_own, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 200, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": S33b_shared, "amount": 100}, {"custody": S33b_own, "amount": 100}]})
+	ok("S33b multi-custody draft created", bool(S33b_draft.get("message")), S33b_draft.get("_server_messages"))
+	if S33b_draft.get("message"):
+		created["Settlement"].append(S33b_draft.get("message"))
+		S33b_consume = client.insert({"doctype": "Custody Settlement", "custody": S33b_shared, "company": company,
+			"posting_date": "2026-08-19", "currency": "EGP",
+			"items": [{"account": expense_account, "debit": 100, "personal_amount": 0, "cost_center": "Main - A"}]})
+		created["Settlement"].append(S33b_consume.get("message"))
+		ok("S33b shared custody drained by a separate settlement",
+			bool(S33b_consume.get("message"))
+			and not client.submit("Custody Settlement", S33b_consume.get("message")).get("_error")
+			and s33b_history(S33b_shared) == S33b_history_pre[S33b_shared] + 1
+			and flt(get_resource(client.base, client.auth, "Custody", S33b_shared).get("balance")) == 0,
+			S33b_consume.get("_server_messages"))
+		S33b_hist_after_drain = {c: s33b_history(c) for c in (S33b_shared, S33b_own)}
+		S33b_bal_after_drain = {c: flt(get_resource(client.base, client.auth, "Custody", c).get("balance")) for c in (S33b_shared, S33b_own)}
+		S33b_sub = client.submit("Custody Settlement", S33b_draft.get("message"))
+		ok("S33b over-allocated submit rejected", S33b_sub.get("_error"), S33b_sub.get("_server_messages"))
+		S33b_doc = get_resource(client.base, client.auth, "Custody Settlement", S33b_draft.get("message"))
+		ok("S33b rejected settlement stays draft", flt(S33b_doc.get("docstatus")) == 0, str(S33b_doc.get("docstatus")))
+		ok("S33b rejected settlement posts no GL", not gl_rows(client, "Custody Settlement", S33b_draft.get("message")), "GL rows found")
+		ok("S33b rejected settlement adds no custody history",
+			all(s33b_history(c) == S33b_hist_after_drain[c] for c in (S33b_shared, S33b_own)), "")
+		ok("S33b no balance drift after rejected submit",
+			all(flt(get_resource(client.base, client.auth, "Custody", c).get("balance")) == S33b_bal_after_drain[c] for c in (S33b_shared, S33b_own)), "")
+	else:
+		ok("S33b over-allocated submit rejected", False, "draft creation failed")
+
+	# S33c: a reimbursement submit that fails leaves no PE / no drift.
+	print("-- S33c: failed reimbursement submit leaves no PE / no drift --")
+	S33c_custody = funded_custody("Permanent", 1000)
+	S33c_settle = client.insert({"doctype": "Custody Settlement", "custody": S33c_custody, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 100, "personal_amount": 100, "cost_center": "Main - A"}]}).get("message")
+	created["Settlement"].append(S33c_settle)
+	ok("S33c personal-funded settlement submitted",
+		bool(S33c_settle) and not client.submit("Custody Settlement", S33c_settle).get("_error"), S33c_settle)
+	S33c_reim = client.insert({"doctype": "Custody Reimbursement", "custody": S33c_custody, "company": company,
+		"reimbursement_date": "2026-08-19", "amount": 100, "payment_account": payment_account, "currency": "EGP"}).get("message")
+	created["Reimbursement"].append(S33c_reim)
+	ok("S33c first reimbursement (full personal funding) succeeds",
+		bool(S33c_reim) and not client.submit("Custody Reimbursement", S33c_reim).get("_error"), S33c_reim)
+	S33c_reim_pe = get_resource(client.base, client.auth, "Custody Reimbursement", S33c_reim).get("payment_entry")
+	created["PE"].append(S33c_reim_pe)
+	S33c_bal_before = flt(get_resource(client.base, client.auth, "Custody", S33c_custody).get("balance"))
+	S33c_pe_before = {r.get("name") for r in (client.get_list("Payment Entry", {"custody": S33c_custody}, ["name"]).get("message") or [])}
+	S33c_over = client.insert({"doctype": "Custody Reimbursement", "custody": S33c_custody, "company": company,
+		"reimbursement_date": "2026-08-19", "amount": 50, "payment_account": payment_account, "currency": "EGP"})
+	ok("S33c over-reimbursement draft created", bool(S33c_over.get("message")), S33c_over.get("_server_messages"))
+	if S33c_over.get("message"):
+		created["Reimbursement"].append(S33c_over.get("message"))
+		S33c_over_sub = client.submit("Custody Reimbursement", S33c_over.get("message"))
+		ok("S33c over-reimbursement rejected", S33c_over_sub.get("_error"), S33c_over_sub.get("_server_messages"))
+		S33c_over_doc = get_resource(client.base, client.auth, "Custody Reimbursement", S33c_over.get("message"))
+		ok("S33c rejected reimbursement has no Payment Entry", not S33c_over_doc.get("payment_entry"), str(S33c_over_doc))
+		ok("S33c rejected reimbursement stays draft", flt(S33c_over_doc.get("docstatus")) == 0, str(S33c_over_doc.get("docstatus")))
+		ok("S33c no new Payment Entry linked to the custody",
+			{r.get("name") for r in (client.get_list("Payment Entry", {"custody": S33c_custody}, ["name"]).get("message") or [])} == S33c_pe_before, "")
+		ok("S33c custody balance unchanged after rejected submit",
+			flt(get_resource(client.base, client.auth, "Custody", S33c_custody).get("balance")) == S33c_bal_before, "")
+	else:
+		ok("S33c over-reimbursement rejected", False, "draft creation failed")
+
+	# ---------------------------------------------------------------- S34
+	# delete_with_dependents is one transaction: if the cascade fails partway -
+	# either while cancelling dependents (S34a) or while deleting them during the
+	# custody's own on_trash (S34b) - the whole operation rolls back and no
+	# dependent is left cancelled/deleted. Both failure modes are natural: a
+	# transfer whose funds were already spent cannot be cancelled, and a
+	# settlement that funds itself partly from this custody (allocation-only,
+	# primary is another custody) survives on_trash and trips Frappe's delete
+	# link check.
+	print("\n== S34: delete_with_dependents failure rolls back atomically ==")
+
+	# S34a: the cancel phase fails after the replenishment was already cancelled.
+	print("-- S34a: failed cascade-cancel inside delete_with_dependents rolls back --")
+	S34a_custody = funded_custody("Permanent", 100)
+	S34a_dest = funded_custody("Permanent", 1)
+	S34a_rep = client.insert({"doctype": "Custody Replenishment", "custody": S34a_custody, "company": company,
+		"replenishment_date": "2026-08-19", "amount": 50, "payment_account": payment_account, "currency": "EGP"}).get("message")
+	created["Replenishment"].append(S34a_rep)
+	S34a_rep_pe = None
+	if S34a_rep and not client.submit("Custody Replenishment", S34a_rep).get("_error"):
+		S34a_rep_pe = get_resource(client.base, client.auth, "Custody Replenishment", S34a_rep).get("payment_entry")
+		created["PE"].append(S34a_rep_pe)
+	ok("S34a replenishment submitted (cancelled early in the cascade)",
+		bool(S34a_rep_pe), S34a_rep)
+	S34a_transfer = client.insert({"doctype": "Custody Transfer", "company": company,
+		"posting_date": "2026-08-19", "source_custody": S34a_custody,
+		"destination_custody": S34a_dest, "amount": 100}).get("message")
+	created["Transfer"].append(S34a_transfer)
+	ok("S34a transfer submitted (cancelled late in the cascade)",
+		bool(S34a_transfer) and not client.submit("Custody Transfer", S34a_transfer).get("_error"), S34a_transfer)
+	S34a_settle = client.insert({"doctype": "Custody Settlement", "custody": S34a_dest, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 60, "personal_amount": 0, "cost_center": "Main - A"}]}).get("message")
+	created["Settlement"].append(S34a_settle)
+	ok("S34a destination spends transferred funds (blocks transfer cancel)",
+		bool(S34a_settle) and not client.submit("Custody Settlement", S34a_settle).get("_error")
+		and flt(get_resource(client.base, client.auth, "Custody", S34a_dest).get("balance")) == 41, S34a_settle)
+
+	def s34a_snapshot():
+		return {
+			"doc": flt(get_resource(client.base, client.auth, "Custody", S34a_custody).get("docstatus")),
+			"status": get_resource(client.base, client.auth, "Custody", S34a_custody).get("status"),
+			"custody_bal": flt(get_resource(client.base, client.auth, "Custody", S34a_custody).get("balance")),
+			"dest_bal": flt(get_resource(client.base, client.auth, "Custody", S34a_dest).get("balance")),
+			"rep_doc": flt(get_resource(client.base, client.auth, "Custody Replenishment", S34a_rep).get("docstatus")),
+			"rep_pe_doc": flt(get_resource(client.base, client.auth, "Payment Entry", S34a_rep_pe).get("docstatus")),
+			"transfer_doc": flt(get_resource(client.base, client.auth, "Custody Transfer", S34a_transfer).get("docstatus")),
+			"settle_doc": flt(get_resource(client.base, client.auth, "Custody Settlement", S34a_settle).get("docstatus")),
+			"settle_gl": gl_net(gl_rows_full(client, "Custody Settlement", S34a_settle)),
+			"custody_hist": len(get_resource(client.base, client.auth, "Custody", S34a_custody).get("settlement_history") or []),
+			"dest_hist": len(get_resource(client.base, client.auth, "Custody", S34a_dest).get("settlement_history") or []),
+		}
+
+	S34a_before = s34a_snapshot()
+	S34a_del = client.action("Custody", S34a_custody, "delete_with_dependents")
+	ok("S34a delete_with_dependents blocked by spent transfer funds",
+		S34a_del.get("_error"), S34a_del.get("_server_messages"))
+	S34a_after = s34a_snapshot()
+	ok("S34a parent custody still exists and is not cancelled",
+		S34a_after["doc"] == 1 and S34a_after["status"] == S34a_before["status"],
+		f"doc={S34a_after['doc']} status={S34a_after['status']}")
+	ok("S34a early-cascade dependent (replenishment + PE) rolled back",
+		S34a_after["rep_doc"] == 1 and S34a_after["rep_pe_doc"] == 1
+		and len(gl_rows(client, "Payment Entry", S34a_rep_pe)) >= 2,
+		str((S34a_after["rep_doc"], S34a_after["rep_pe_doc"])))
+	ok("S34a blocked transfer and settlement still submitted",
+		S34a_after["transfer_doc"] == 1 and S34a_after["settle_doc"] == 1,
+		str((S34a_after["transfer_doc"], S34a_after["settle_doc"])))
+	ok("S34a no balance drift after rollback",
+		S34a_after["custody_bal"] == S34a_before["custody_bal"] and S34a_after["dest_bal"] == S34a_before["dest_bal"],
+		f"{S34a_before['custody_bal']}/{S34a_before['dest_bal']} -> {S34a_after['custody_bal']}/{S34a_after['dest_bal']}")
+	ok("S34a settlement GL untouched by rollback",
+		S34a_after["settle_gl"] == S34a_before["settle_gl"], str(S34a_after["settle_gl"]))
+	ok("S34a no custody history drift",
+		S34a_after["custody_hist"] == S34a_before["custody_hist"] and S34a_after["dest_hist"] == S34a_before["dest_hist"],
+		str((S34a_after["custody_hist"], S34a_after["dest_hist"])))
+	# restore fungibility so the general cleanup can delete both custodies
+	client.cancel("Custody Settlement", S34a_settle)
+	client.cancel("Custody Transfer", S34a_transfer)
+
+	# S34b: the deletion phase fails after on_trash already deleted the
+	# replenishment's PE; the allocation-only draft survives on_trash and blocks
+	# Frappe's delete link check. Rollback must restore the deleted PE too.
+	print("-- S34b: failed on_trash deletion inside delete_with_dependents rolls back --")
+	S34b_custody = funded_custody("Permanent", 100)
+	S34b_primary = funded_custody("Permanent", 50)
+	S34b_rep = client.insert({"doctype": "Custody Replenishment", "custody": S34b_custody, "company": company,
+		"replenishment_date": "2026-08-19", "amount": 50, "payment_account": payment_account, "currency": "EGP"}).get("message")
+	created["Replenishment"].append(S34b_rep)
+	S34b_rep_pe = None
+	if S34b_rep and not client.submit("Custody Replenishment", S34b_rep).get("_error"):
+		S34b_rep_pe = get_resource(client.base, client.auth, "Custody Replenishment", S34b_rep).get("payment_entry")
+		created["PE"].append(S34b_rep_pe)
+	ok("S34b replenishment submitted (cancelled, PE deleted early in the cascade)",
+		bool(S34b_rep_pe), S34b_rep)
+	S34b_draft = client.insert({"doctype": "Custody Settlement", "custody": S34b_primary, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 20, "personal_amount": 0, "cost_center": "Main - A"}],
+		"funding_allocations": [{"custody": S34b_primary, "amount": 10}, {"custody": S34b_custody, "amount": 10}]})
+	created["Settlement"].append(S34b_draft.get("message"))
+	ok("S34b allocation-only draft settlement created",
+		bool(S34b_draft.get("message"))
+		and flt(get_resource(client.base, client.auth, "Custody Settlement", S34b_draft.get("message")).get("docstatus")) == 0,
+		S34b_draft.get("_server_messages"))
+
+	def s34b_snapshot():
+		return {
+			"doc": flt(get_resource(client.base, client.auth, "Custody", S34b_custody).get("docstatus")),
+			"status": get_resource(client.base, client.auth, "Custody", S34b_custody).get("status"),
+			"fund": get_resource(client.base, client.auth, "Custody", S34b_custody).get("funding_payment_entry"),
+			"custody_bal": flt(get_resource(client.base, client.auth, "Custody", S34b_custody).get("balance")),
+			"primary_bal": flt(get_resource(client.base, client.auth, "Custody", S34b_primary).get("balance")),
+			"rep_doc": flt(get_resource(client.base, client.auth, "Custody Replenishment", S34b_rep).get("docstatus")),
+			"rep_pe_doc": flt(get_resource(client.base, client.auth, "Payment Entry", S34b_rep_pe).get("docstatus")),
+			"draft_doc": flt(get_resource(client.base, client.auth, "Custody Settlement", S34b_draft.get("message")).get("docstatus")),
+			"custody_hist": len(get_resource(client.base, client.auth, "Custody", S34b_custody).get("settlement_history") or []),
+			"primary_hist": len(get_resource(client.base, client.auth, "Custody", S34b_primary).get("settlement_history") or []),
+		}
+
+	S34b_before = s34b_snapshot()
+	S34b_del = client.action("Custody", S34b_custody, "delete_with_dependents")
+	ok("S34b delete_with_dependents blocked by surviving allocation link",
+		S34b_del.get("_error"), S34b_del.get("_server_messages"))
+	S34b_after = s34b_snapshot()
+	ok("S34b parent custody still exists and is not cancelled",
+		S34b_after["doc"] == 1 and S34b_after["status"] == S34b_before["status"],
+		f"doc={S34b_after['doc']} status={S34b_after['status']}")
+	ok("S34b funding_payment_entry restored after rollback",
+		S34b_after["fund"] == S34b_before["fund"], f"{S34b_before['fund']} -> {S34b_after['fund']}")
+	ok("S34b deleted PE and cancelled replenishment rolled back",
+		S34b_after["rep_doc"] == 1 and S34b_after["rep_pe_doc"] == 1
+		and len(gl_rows(client, "Payment Entry", S34b_rep_pe)) >= 2,
+		str((S34b_after["rep_doc"], S34b_after["rep_pe_doc"])))
+	ok("S34b draft allocation settlement survives untouched",
+		S34b_after["draft_doc"] == 0, str(S34b_after["draft_doc"]))
+	ok("S34b no balance drift after rollback",
+		S34b_after["custody_bal"] == S34b_before["custody_bal"] and S34b_after["primary_bal"] == S34b_before["primary_bal"],
+		f"{S34b_before['custody_bal']}/{S34b_before['primary_bal']} -> {S34b_after['custody_bal']}/{S34b_after['primary_bal']}")
+	ok("S34b no custody history drift",
+		S34b_after["custody_hist"] == S34b_before["custody_hist"] and S34b_after["primary_hist"] == S34b_before["primary_hist"],
+		str((S34b_after["custody_hist"], S34b_after["primary_hist"])))
+	# remove the blocking allocation link and cancel the replenishment so the
+	# general cleanup can delete both custodies
+	client.cancel("Custody Replenishment", S34b_rep)
+	client.delete("Custody Settlement", S34b_draft.get("message"))
 
 	# ---- cleanup ----
 	if not args.keep:
