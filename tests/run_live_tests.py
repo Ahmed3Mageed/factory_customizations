@@ -1723,6 +1723,140 @@ def main():
 	client.cancel("Custody Replenishment", S34b_rep)
 	client.delete("Custody Settlement", S34b_draft.get("message"))
 
+	# ---------------------------------------------------------------- S35 (Phase 3.4a)
+	print("\n== S35: Payment Entry cancellation guard (Phase 3.4a) ==")
+
+	print("-- S35a: direct funding PE cancel rejected; app-driven cancel works --")
+	S35a_custody = funded_custody("Permanent", 100)
+	S35a_pe = get_resource(client.base, client.auth, "Custody", S35a_custody).get("funding_payment_entry")
+	created["PE"].append(S35a_pe)
+	ok("S35a funding PE exists", bool(S35a_pe), S35a_pe)
+	S35a_gl = gl_rows(client, "Payment Entry", S35a_pe)
+	S35a_status = get_resource(client.base, client.auth, "Custody", S35a_custody).get("status")
+	S35a_hist = len(get_resource(client.base, client.auth, "Custody", S35a_custody).get("settlement_history") or [])
+	S35a_rej = client.cancel("Payment Entry", S35a_pe)
+	ok("S35a direct funding PE cancel rejected", S35a_rej.get("_error"), S35a_rej.get("_server_messages"))
+	ok("S35a funding PE still submitted",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35a_pe).get("docstatus")) == 1,
+		get_resource(client.base, client.auth, "Payment Entry", S35a_pe).get("docstatus"))
+	ok("S35a funding PE GL intact", gl_rows(client, "Payment Entry", S35a_pe) == S35a_gl, "GL rows changed")
+	ok("S35a custody balance unchanged 100",
+		flt(get_resource(client.base, client.auth, "Custody", S35a_custody).get("balance")) == 100,
+		get_resource(client.base, client.auth, "Custody", S35a_custody).get("balance"))
+	ok("S35a custody status unchanged",
+		get_resource(client.base, client.auth, "Custody", S35a_custody).get("status") == S35a_status, "")
+	ok("S35a custody history unchanged",
+		len(get_resource(client.base, client.auth, "Custody", S35a_custody).get("settlement_history") or []) == S35a_hist, "")
+	S35a_cancel = client.cancel("Custody", S35a_custody)
+	ok("S35a custody cancel succeeds", not S35a_cancel.get("_error"), S35a_cancel.get("_server_messages"))
+	ok("S35a app-driven funding PE cancel still works",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35a_pe).get("docstatus")) == 2,
+		get_resource(client.base, client.auth, "Payment Entry", S35a_pe).get("docstatus"))
+
+	print("-- S35b: direct replenishment PE cancel rejected; app-driven cancel works --")
+	S35b_custody = funded_custody("Permanent", 100)
+	S35b_rep = client.insert({"doctype": "Custody Replenishment", "custody": S35b_custody, "company": company,
+		"replenishment_date": "2026-08-05", "amount": 50, "payment_account": payment_account, "currency": "EGP"})
+	created["Replenishment"].append(S35b_rep.get("message"))
+	ok("S35b replenishment submitted", bool(S35b_rep.get("message"))
+		and not client.submit("Custody Replenishment", S35b_rep.get("message")).get("_error"),
+		S35b_rep.get("_server_messages"))
+	S35b_pe = get_resource(client.base, client.auth, "Custody Replenishment", S35b_rep.get("message")).get("payment_entry")
+	created["PE"].append(S35b_pe)
+	ok("S35b replenishment PE linked", bool(S35b_pe), S35b_pe)
+	S35b_gl = gl_rows(client, "Payment Entry", S35b_pe)
+	S35b_rej = client.cancel("Payment Entry", S35b_pe)
+	ok("S35b direct replenishment PE cancel rejected", S35b_rej.get("_error"), S35b_rej.get("_server_messages"))
+	ok("S35b replenishment PE still submitted",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35b_pe).get("docstatus")) == 1,
+		get_resource(client.base, client.auth, "Payment Entry", S35b_pe).get("docstatus"))
+	ok("S35b replenishment PE GL intact", gl_rows(client, "Payment Entry", S35b_pe) == S35b_gl, "GL rows changed")
+	ok("S35b custody balance 150 unchanged",
+		flt(get_resource(client.base, client.auth, "Custody", S35b_custody).get("balance")) == 150,
+		get_resource(client.base, client.auth, "Custody", S35b_custody).get("balance"))
+	ok("S35b replenishment doc still submitted",
+		flt(get_resource(client.base, client.auth, "Custody Replenishment", S35b_rep.get("message")).get("docstatus")) == 1, "")
+	client.cancel("Custody Replenishment", S35b_rep.get("message"))
+	ok("S35b app-driven replenishment PE cancel still works",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35b_pe).get("docstatus")) == 2,
+		get_resource(client.base, client.auth, "Payment Entry", S35b_pe).get("docstatus"))
+
+	print("-- S35c: direct return PE cancel rejected; app-driven cancel works --")
+	S35c_custody = funded_custody("Permanent", 100)
+	S35c_ret = client.insert({"doctype": "Custody Return", "custody": S35c_custody, "company": company,
+		"return_date": "2026-08-06", "amount": 30, "return_to_account": payment_account, "currency": "EGP"})
+	created["Return"].append(S35c_ret.get("message"))
+	ok("S35c return submitted", bool(S35c_ret.get("message"))
+		and not client.submit("Custody Return", S35c_ret.get("message")).get("_error"),
+		S35c_ret.get("_server_messages"))
+	S35c_pe = get_resource(client.base, client.auth, "Custody Return", S35c_ret.get("message")).get("payment_entry")
+	created["PE"].append(S35c_pe)
+	ok("S35c return PE linked", bool(S35c_pe), S35c_pe)
+	S35c_gl = gl_rows(client, "Payment Entry", S35c_pe)
+	S35c_rej = client.cancel("Payment Entry", S35c_pe)
+	ok("S35c direct return PE cancel rejected", S35c_rej.get("_error"), S35c_rej.get("_server_messages"))
+	ok("S35c return PE still submitted",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35c_pe).get("docstatus")) == 1,
+		get_resource(client.base, client.auth, "Payment Entry", S35c_pe).get("docstatus"))
+	ok("S35c return PE GL intact", gl_rows(client, "Payment Entry", S35c_pe) == S35c_gl, "GL rows changed")
+	ok("S35c custody balance 70 unchanged",
+		flt(get_resource(client.base, client.auth, "Custody", S35c_custody).get("balance")) == 70,
+		get_resource(client.base, client.auth, "Custody", S35c_custody).get("balance"))
+	ok("S35c return doc still submitted",
+		flt(get_resource(client.base, client.auth, "Custody Return", S35c_ret.get("message")).get("docstatus")) == 1, "")
+	client.cancel("Custody Return", S35c_ret.get("message"))
+	ok("S35c app-driven return PE cancel still works",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35c_pe).get("docstatus")) == 2,
+		get_resource(client.base, client.auth, "Payment Entry", S35c_pe).get("docstatus"))
+
+	print("-- S35d: direct reimbursement PE cancel rejected; app-driven cancel works --")
+	S35d_custody = funded_custody("Permanent", 1000)
+	S35d_settle = client.insert({"doctype": "Custody Settlement", "custody": S35d_custody, "company": company,
+		"posting_date": "2026-08-19", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 100, "personal_amount": 100, "cost_center": "Main - A"}]}).get("message")
+	created["Settlement"].append(S35d_settle)
+	ok("S35d personal-funded settlement submitted",
+		bool(S35d_settle) and not client.submit("Custody Settlement", S35d_settle).get("_error"), S35d_settle)
+	S35d_reim = client.insert({"doctype": "Custody Reimbursement", "custody": S35d_custody, "company": company,
+		"reimbursement_date": "2026-08-19", "amount": 100, "payment_account": payment_account, "currency": "EGP"}).get("message")
+	created["Reimbursement"].append(S35d_reim)
+	ok("S35d reimbursement submitted", bool(S35d_reim)
+		and not client.submit("Custody Reimbursement", S35d_reim).get("_error"), S35d_reim)
+	S35d_pe = get_resource(client.base, client.auth, "Custody Reimbursement", S35d_reim).get("payment_entry")
+	created["PE"].append(S35d_pe)
+	ok("S35d reimbursement PE linked", bool(S35d_pe), S35d_pe)
+	S35d_gl = gl_rows(client, "Payment Entry", S35d_pe)
+	S35d_rej = client.cancel("Payment Entry", S35d_pe)
+	ok("S35d direct reimbursement PE cancel rejected", S35d_rej.get("_error"), S35d_rej.get("_server_messages"))
+	ok("S35d reimbursement PE still submitted",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35d_pe).get("docstatus")) == 1,
+		get_resource(client.base, client.auth, "Payment Entry", S35d_pe).get("docstatus"))
+	ok("S35d reimbursement PE GL intact", gl_rows(client, "Payment Entry", S35d_pe) == S35d_gl, "GL rows changed")
+	ok("S35d custody balance 1000 unchanged",
+		flt(get_resource(client.base, client.auth, "Custody", S35d_custody).get("balance")) == 1000,
+		get_resource(client.base, client.auth, "Custody", S35d_custody).get("balance"))
+	ok("S35d reimbursement doc still submitted",
+		flt(get_resource(client.base, client.auth, "Custody Reimbursement", S35d_reim).get("docstatus")) == 1, "")
+	client.cancel("Custody Reimbursement", S35d_reim)
+	ok("S35d app-driven reimbursement PE cancel still works",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35d_pe).get("docstatus")) == 2,
+		get_resource(client.base, client.auth, "Payment Entry", S35d_pe).get("docstatus"))
+
+	print("-- S35e: unrelated Payment Entry direct cancel still allowed --")
+	S35e_pe = client.insert({"doctype": "Payment Entry", "payment_type": "Pay", "company": company,
+		"posting_date": "2026-08-20", "party_type": "Supplier", "party": supplier,
+		"paid_from": payment_account, "paid_to": employee_payable, "paid_amount": 10,
+		"received_amount": 10, "reference_no": "UNRELATED-2", "reference_date": "2026-08-20"}).get("message")
+	created["Unrelated"].append(S35e_pe)
+	client.submit("Payment Entry", S35e_pe)
+	ok("S35e unrelated PE submitted",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35e_pe).get("docstatus")) == 1, S35e_pe)
+	S35e_cancel = client.cancel("Payment Entry", S35e_pe)
+	ok("S35e unrelated PE direct cancel allowed", not S35e_cancel.get("_error"), S35e_cancel.get("_server_messages"))
+	ok("S35e unrelated PE cancelled",
+		flt(get_resource(client.base, client.auth, "Payment Entry", S35e_pe).get("docstatus")) == 2,
+		get_resource(client.base, client.auth, "Payment Entry", S35e_pe).get("docstatus"))
+
 	# ---- cleanup ----
 	if not args.keep:
 		print("\n== Cleanup ==")
@@ -1736,8 +1870,9 @@ def main():
 			except Exception:
 				pass
 			client.delete("Purchase Invoice", p)
-		client.cancel("Payment Entry", upe)
-		client.delete("Payment Entry", upe)
+		for u in created["Unrelated"]:
+			client.cancel("Payment Entry", u)
+			client.delete("Payment Entry", u)
 		for e in created["Item"]:
 			client.delete("Item", e)
 		for s in created["Supplier"]:

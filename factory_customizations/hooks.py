@@ -17,6 +17,18 @@ required_apps = ["erpnext"]
 #     {"dt": "Custom Field", "filters": [["name", "in", []]]},
 # ]
 
+# DocType Events
+# --------------
+# A Payment Entry carrying one of the app's custody link fields is exclusively
+# owned by the linked custody document. Reject direct cancellation so users can
+# never cancel a funding / replenishment / return / reimbursement Payment Entry
+# behind the owning document's back (see validate_payment_entry_cancel).
+doc_events = {
+	"Payment Entry": {
+		"before_cancel": "factory_customizations.accounting.custody_accounting.validate_payment_entry_cancel",
+	},
+}
+
 # After Install / After Migrate
 # -----------------------------
 def after_migrate():

@@ -52,6 +52,24 @@ DEPENDENT_DOCTYPES = [
 	"Custody Transfer",
 ]
 
+# Payment Entry link fields owned by the custody module (see setup.py
+# CUSTODY_CUSTOM_FIELDS). A Payment Entry carrying any of these is exclusively
+# owned by the linked custody document: direct cancellation would bypass the
+# owning document's balance/rollback logic.
+CUSTODY_PAYMENT_ENTRY_LINK_FIELDS = (
+	"custody",
+	"custody_return",
+	"custody_replenishment",
+	"custody_reimbursement",
+)
+
+_CUSTODY_PE_LINK_DOCTYPES = {
+	"custody": "Custody",
+	"custody_return": "Custody Return",
+	"custody_replenishment": "Custody Replenishment",
+	"custody_reimbursement": "Custody Reimbursement",
+}
+
 
 # ---------------------------------------------------------------------------
 # Settings / defaults
@@ -650,6 +668,42 @@ def submit_payment_entry(
 	return pe.name
 
 
+def get_custody_linked_reference(pe):
+	"""Return (owning doctype, owning name) if the Payment Entry is owned by a
+	custody document through one of the app link fields, else (None, None)."""
+	for field in CUSTODY_PAYMENT_ENTRY_LINK_FIELDS:
+		if pe.get(field):
+			return _CUSTODY_PE_LINK_DOCTYPES[field], pe.get(field)
+	return None, None
+
+
+def validate_payment_entry_cancel(doc, method=None):
+	"""Reject direct cancellation of Payment Entries owned by the custody module.
+
+	Registered as a Payment Entry ``before_cancel`` doc_event. It runs after the
+	standard permission checks but BEFORE any ledger reversal (ERPNext reverses
+	GL/PLE rows in the controller's ``on_cancel``) and before the Payment Entry
+	row is persisted, so a rejected cancel leaves the Payment Entry, its ledger
+	rows, the owning document and every custody balance untouched.
+
+	Internal cancellations (the owning Custody / Custody Return / Custody
+	Replenishment / Custody Reimbursement document's own on_cancel, or the
+	delete-with-dependents cascade) go through ``cancel_payment_entry``, which
+	marks the document with ``flags.custody_internal_cancel`` and is therefore
+	allowed. Unrelated Payment Entries are never affected.
+	"""
+	if doc.flags.get("custody_internal_cancel"):
+		return
+	owning_doctype, owning_name = get_custody_linked_reference(doc)
+	if owning_doctype:
+		frappe.throw(
+			_("Payment Entry {0} is linked to {1} {2} and cannot be cancelled directly. "
+			  "Cancel the {1} document instead - it will cancel this Payment Entry automatically.").format(
+				frappe.bold(doc.name), owning_doctype, frappe.bold(owning_name)
+			)
+		)
+
+
 def cancel_payment_entry(pe_name, ignore_links=False):
 	"""Cancel a submitted Payment Entry using the standard API. Safe to call on any docstatus."""
 	if not pe_name:
@@ -658,4 +712,7 @@ def cancel_payment_entry(pe_name, ignore_links=False):
 	if pe.docstatus == 1:
 		if ignore_links:
 			pe.flags.ignore_links = True
+		# Internal app-driven cancellation: mark the document so the Payment
+		# Entry before_cancel guard (validate_payment_entry_cancel) allows it.
+		pe.flags.custody_internal_cancel = True
 		pe.cancel()
