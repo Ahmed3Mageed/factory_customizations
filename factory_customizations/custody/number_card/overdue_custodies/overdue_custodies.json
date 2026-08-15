@@ -1,0 +1,20 @@
+{
+ "creation": "2026-01-01 00:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Number Card",
+ "document_type": "Custody",
+ "filters_json": "[[\"Custody\",\"docstatus\",\"=\",\"1\"],[\"Custody\",\"status\",\"in\",[\"Issued\",\"Active\",\"Partially Settled\"]],[\"Custody\",\"expected_return_date\",\"<\",\"Today\"]]",
+ "function": "Count",
+ "idx": 0,
+ "is_public": 1,
+ "is_standard": 1,
+ "label": "Overdue Custodies",
+ "modified": "2026-01-01 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "custody",
+ "name": "Overdue Custodies",
+ "owner": "Administrator",
+ "show_percentage_stats": 1,
+ "stats_time_interval": "Monthly",
+ "type": "Document Type"
+}

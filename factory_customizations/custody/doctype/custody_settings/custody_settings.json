@@ -4,25 +4,31 @@
  "creation": "2026-01-01 00:00:00.000000",
  "doctype": "DocType",
  "engine": "InnoDB",
- "field_order": [
+  "field_order": [
    "features_section",
    "allow_multi_custody_settlement",
    "allow_cross_employee_transfer",
    "require_transfer_approval",
-  "defaults_section",
-  "defaults",
-  "custody_settings_help"
- ],
- "fields": [
-  {
-   "fieldname": "features_section",
-   "fieldtype": "Section Break",
-   "label": "Features"
-  },
+   "policies_section",
+   "max_custody_amount",
+   "max_active_custodies_per_employee",
+   "allow_multiple_open_custodies",
+   "max_settlement_period_days",
+   "require_replenishment_approval",
+   "defaults_section",
+   "defaults",
+   "custody_settings_help"
+  ],
+  "fields": [
+   {
+    "fieldname": "features_section",
+    "fieldtype": "Section Break",
+    "label": "Features"
+   },
    {
     "default": "1",
-   "fieldname": "allow_multi_custody_settlement",
-   "fieldtype": "Check",
+    "fieldname": "allow_multi_custody_settlement",
+    "fieldtype": "Check",
     "label": "Allow Multi-Custody Settlement"
    },
    {
@@ -37,11 +43,44 @@
     "fieldtype": "Check",
     "label": "Require Transfer Approval"
    },
-  {
-   "fieldname": "defaults_section",
-   "fieldtype": "Section Break",
-   "label": "Company Defaults"
-  },
+   {
+    "fieldname": "policies_section",
+    "fieldtype": "Section Break",
+    "label": "Policies & Limits"
+   },
+   {
+    "fieldname": "max_custody_amount",
+    "fieldtype": "Currency",
+    "label": "Maximum Custody Amount per Request"
+   },
+   {
+    "fieldname": "max_active_custodies_per_employee",
+    "fieldtype": "Int",
+    "label": "Max Active Custodies per Employee"
+   },
+   {
+    "default": "1",
+    "fieldname": "allow_multiple_open_custodies",
+    "fieldtype": "Check",
+    "label": "Allow Multiple Active Custodies per Employee"
+   },
+   {
+    "default": "30",
+    "fieldname": "max_settlement_period_days",
+    "fieldtype": "Int",
+    "label": "Max Settlement Period (Days)"
+   },
+   {
+    "default": "0",
+    "fieldname": "require_replenishment_approval",
+    "fieldtype": "Check",
+    "label": "Require Replenishment Approval"
+   },
+   {
+    "fieldname": "defaults_section",
+    "fieldtype": "Section Break",
+    "label": "Company Defaults"
+   },
   {
    "fieldname": "defaults",
    "fieldtype": "Table",

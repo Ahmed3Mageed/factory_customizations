@@ -38,10 +38,10 @@ def get_payment_entry_dashboard_data(data=None):
 	if not getattr(data, "non_standard_fieldnames", None):
 		data.non_standard_fieldnames = {}
 
-	data.non_standard_fieldnames["Custody"] = "custody"
-	data.non_standard_fieldnames["Custody Replenishment"] = "custody_replenishment"
-	data.non_standard_fieldnames["Custody Return"] = "custody_return"
-	data.non_standard_fieldnames["Custody Reimbursement"] = "custody_reimbursement"
+	data.non_standard_fieldnames["Custody"] = "funding_payment_entry"
+	data.non_standard_fieldnames["Custody Replenishment"] = "payment_entry"
+	data.non_standard_fieldnames["Custody Return"] = "payment_entry"
+	data.non_standard_fieldnames["Custody Reimbursement"] = "payment_entry"
 
 	data.transactions.append({
 		"label": "Custody",

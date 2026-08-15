@@ -14,6 +14,7 @@ from factory_customizations.accounting.custody_accounting import (
 	cancel_payment_entry,
 	get_custody_balance,
 	get_custody_dependency_closure,
+	get_custody_setting,
 	get_custody_totals,
 	get_default_account,
 	get_submitted_replenished_amount,
@@ -93,6 +94,42 @@ class Custody(Document):
 					)
 				)
 
+		# Custody Settings policy limits (enforced on draft/new custodies)
+		if self.docstatus == 0:
+			max_amount = flt(get_custody_setting("max_custody_amount"))
+			if max_amount > 0 and flt(self.amount) > max_amount:
+				frappe.throw(
+					_("Custody amount {0} exceeds the maximum allowed custody limit of {1} configured in Custody Settings.").format(
+						flt(self.amount), max_amount
+					)
+				)
+
+			allow_multiple = get_custody_setting("allow_multiple_open_custodies")
+			if allow_multiple is not None and str(allow_multiple) == "0":
+				open_count = frappe.db.count(
+					"Custody",
+					{"employee": self.employee, "docstatus": 1, "status": ["in", ["Issued", "Active", "Partially Settled", "Awaiting Funding"]]}
+				)
+				if open_count > 0:
+					frappe.throw(
+						_("Employee {0} already has an active custody. Multiple open custodies are disabled in Custody Settings.").format(
+							self.employee
+						)
+					)
+
+			max_active = flt(get_custody_setting("max_active_custodies_per_employee"))
+			if max_active and int(max_active) > 0:
+				open_count = frappe.db.count(
+					"Custody",
+					{"employee": self.employee, "docstatus": 1, "status": ["in", ["Issued", "Active", "Partially Settled", "Awaiting Funding"]]}
+				)
+				if open_count >= int(max_active):
+					frappe.throw(
+						_("Employee {0} has reached the maximum limit of {1} active custodies allowed simultaneously.").format(
+							self.employee, int(max_active)
+						)
+					)
+
 	def set_default_accounts(self):
 		if not self.custody_account:
 			self.custody_account = get_default_account(self.company, "custody_account")
@@ -158,10 +195,21 @@ class Custody(Document):
 	# ------------------------------------------------------------------
 
 	@frappe.whitelist()
-	def fund_custody(self, payment_account=None, posting_date=None):
+	def fund_custody(
+		self,
+		payment_account=None,
+		posting_date=None,
+		mode_of_payment=None,
+		reference_no=None,
+		reference_date=None,
+		bank_charges_account=None,
+		bank_charges_amount=None,
+		bank_charges_cost_center=None,
+	):
 		"""Create and submit the Funding Payment Entry (Pay) and mark the custody Issued.
 
 		Party: Employee | Account Paid To: Custody Account | Paid From: Bank/Cash.
+		Supports Mode of Payment, Cheque / Reference details, and Bank charges.
 		"""
 		require_custody_roles("fund", self)
 		self.check_permission("write")
@@ -197,6 +245,12 @@ class Custody(Document):
 			reference_doc=self,
 			custody=self.name,
 			remark=_("Fund custody {0} to {1}").format(self.name, self.employee),
+			mode_of_payment=mode_of_payment,
+			reference_no=reference_no,
+			reference_date=reference_date,
+			bank_charges_account=bank_charges_account,
+			bank_charges_amount=bank_charges_amount,
+			bank_charges_cost_center=bank_charges_cost_center,
 		)
 
 		self.db_set({"funding_payment_entry": pe_name, "status": "Issued"})

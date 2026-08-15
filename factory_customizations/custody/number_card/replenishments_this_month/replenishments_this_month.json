@@ -1,0 +1,21 @@
+{
+ "aggregate_function_based_on": "amount",
+ "creation": "2026-01-01 00:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Number Card",
+ "document_type": "Custody Replenishment",
+ "filters_json": "[[\"Custody Replenishment\",\"docstatus\",\"=\",\"1\"],[\"Custody Replenishment\",\"replenishment_date\",\"Timespan\",\"this month\"]]",
+ "function": "Sum",
+ "idx": 0,
+ "is_public": 1,
+ "is_standard": 1,
+ "label": "Total Replenishments This Month",
+ "modified": "2026-01-01 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "custody",
+ "name": "Total Replenishments This Month",
+ "owner": "Administrator",
+ "show_percentage_stats": 1,
+ "stats_time_interval": "Monthly",
+ "type": "Document Type"
+}

@@ -308,7 +308,8 @@ def main():
 	alternate_custody_account = next((a for a in receivable if a != custody_account), None)
 	employee_payable = next((a for a in payable if "2110" in a), payable[0])
 	expense_account = next((a for a in expense if "Travel" in a), expense[0])
-	print(f"    payment={payment_account} custody={custody_account} emp_payable={employee_payable} expense={expense_account} asset={fixed_asset_account}")
+	bank_charges_account = next((a for a in expense if "Bank Charges" in a), expense[0])
+	print(f"    payment={payment_account} custody={custody_account} emp_payable={employee_payable} expense={expense_account} asset={fixed_asset_account} bank_charges={bank_charges_account}")
 
 	emp = client.insert({"doctype": "Employee", "first_name": "TEST Custodian", "company": company,
 		"date_of_joining": "2026-01-01", "date_of_birth": "1990-01-01", "gender": "Male", "status": "Active"})
@@ -341,6 +342,10 @@ def main():
 		"return_to_account": payment_account})
 	cur["defaults"] = rows
 	cur["allow_multi_custody_settlement"] = 1
+	cur["allow_multiple_open_custodies"] = 1
+	cur["max_custody_amount"] = 0
+	cur["max_active_custodies_per_employee"] = 0
+	cur["require_transfer_approval"] = 0
 	ok("custody settings saved", not client.save_doc(cur).get("_error"), "")
 
 	def new_request(custody_type="Temporary", amount=1000):
@@ -2673,6 +2678,105 @@ def main():
 		rep_fail = client.call("frappe.desk.query_report.run", report_name=rep_name, filters=json.dumps({}))
 		ok(f"S41b {rep_name} rejects execution without mandatory company filter",
 			rep_fail.get("_error"), rep_fail.get("_server_messages"))
+
+	# ---------------------------------------------------------------- S42: Advanced Funding
+	print("\n== S42: Advanced Funding with Bank Charges, Cheque Details, Mode of Payment ==")
+
+	# S42a: Funding with Bank Charges / Deductions
+	print("-- S42a: Funding with Bank Charges / Deductions --")
+	S42_c = make_custody("Temporary", 1000)
+	client.submit("Custody", S42_c)
+	S42_fund = client.action(
+		"Custody",
+		S42_c,
+		"fund_custody",
+		payment_account=payment_account,
+		posting_date="2026-08-23",
+		bank_charges_account=bank_charges_account,
+		bank_charges_amount=15,
+		bank_charges_cost_center="Main - A",
+		reference_no="CHQ-123456",
+		reference_date="2026-08-23",
+	)
+	ok("S42a funding with bank charges executed", not S42_fund.get("_error"), S42_fund.get("_server_messages"))
+	S42_pe_name = S42_fund.get("message")
+	ok("S42a funding PE created", bool(S42_pe_name), str(S42_fund))
+	if S42_pe_name:
+		pe_doc = get_resource(client.base, client.auth, "Payment Entry", S42_pe_name)
+		ok("S42a PE paid_amount is 1015 (1000 + 15 charge)", flt(pe_doc.get("paid_amount")) == 1015, str(pe_doc.get("paid_amount")))
+		ok("S42a PE received_amount matches payment", flt(pe_doc.get("received_amount")) in (1000, 1015), str(pe_doc.get("received_amount")))
+		ok("S42a PE reference_no is CHQ-123456", pe_doc.get("reference_no") == "CHQ-123456", pe_doc.get("reference_no"))
+		# Verify GL split
+		gl42 = gl_rows_full(client, "Payment Entry", S42_pe_name)
+		net42 = gl_net(gl42)
+		ok("S42a GL debits custody account 1000", flt(net42.get(custody_account)) == 1000, str(net42))
+		ok("S42a GL debits bank charges 15", flt(net42.get(bank_charges_account)) == 15, str(net42))
+		ok("S42a GL credits cash/bank 1015", flt(net42.get(payment_account)) == -1015, str(net42))
+		# Custody balance is exactly 1000
+		ok("S42a custody balance is 1000 (unaffected by fee)", flt(get_resource(client.base, client.auth, "Custody", S42_c).get("balance")) == 1000, "")
+
+	# ---------------------------------------------------------------- S43: Policies, Limits & Advanced Analytics
+	print("\n== S43: Custody Settings Policy Limits & Advanced Analytics ==")
+
+	# S43a: max_custody_amount policy limit
+	print("-- S43a: max_custody_amount policy limit --")
+	client.call("frappe.client.set_value", doctype="Custody Settings", name="Custody Settings", fieldname="max_custody_amount", value=500)
+
+	req_big = client.insert({"doctype": "Custody Request", "employee": employee, "company": company,
+		"custody_type": "Temporary", "purpose": "TEST limit", "currency": "EGP",
+		"requested_amount": 1000, "requested_date": "2026-08-01"})
+	ok("S43a request exceeding max_custody_amount rejected", req_big.get("_error"), req_big.get("_server_messages"))
+
+	req_ok = client.insert({"doctype": "Custody Request", "employee": employee, "company": company,
+		"custody_type": "Temporary", "purpose": "TEST limit ok", "currency": "EGP",
+		"requested_amount": 400, "requested_date": "2026-08-01"})
+	ok("S43a request within limit allowed", not req_ok.get("_error"), req_ok.get("_server_messages"))
+	if req_ok.get("message"):
+		created["Request"].append(req_ok.get("message"))
+
+	# S43b: allow_multiple_open_custodies policy limit
+	print("-- S43b: allow_multiple_open_custodies policy limit --")
+	client.call("frappe.client.set_value", doctype="Custody Settings", name="Custody Settings", fieldname="max_custody_amount", value=0)
+	client.call("frappe.client.set_value", doctype="Custody Settings", name="Custody Settings", fieldname="allow_multiple_open_custodies", value=0)
+
+	# Employee already has active custody S42_c
+	req_multi = client.insert({"doctype": "Custody Request", "employee": employee, "company": company,
+		"custody_type": "Temporary", "purpose": "TEST multi", "currency": "EGP",
+		"requested_amount": 100, "requested_date": "2026-08-01"})
+	ok("S43b multiple open custodies rejected when disabled in settings", req_multi.get("_error"), req_multi.get("_server_messages"))
+
+	# Reset settings
+	client.call("frappe.client.set_value", doctype="Custody Settings", name="Custody Settings", fieldname="max_custody_amount", value=0)
+	client.call("frappe.client.set_value", doctype="Custody Settings", name="Custody Settings", fieldname="allow_multiple_open_custodies", value=1)
+
+	# S43c: Employee Custody Summary report
+	print("-- S43c: Employee Custody Summary report --")
+	S43c_rep = client.call("frappe.desk.query_report.run", report_name="Employee Custody Summary",
+		filters=json.dumps({"company": company, "employee": employee}))
+	ok("S43c Employee Custody Summary report executed", not S43c_rep.get("_error"), S43c_rep.get("_server_messages"))
+	S43c_cols = [c.get("fieldname") for c in (S43c_rep.get("message", {}).get("columns") or [])]
+	ok("S43c report has summary columns",
+		all(f in S43c_cols for f in ("employee", "total_custodies", "total_funded", "current_balance", "reimbursement_due")),
+		str(S43c_cols))
+
+	# S43d: Custody by Type report
+	print("-- S43d: Custody by Type report --")
+	S43d_rep = client.call("frappe.desk.query_report.run", report_name="Custody by Type",
+		filters=json.dumps({"company": company}))
+	ok("S43d Custody by Type report executed", not S43d_rep.get("_error"), S43d_rep.get("_server_messages"))
+	S43d_cols = [c.get("fieldname") for c in (S43d_rep.get("message", {}).get("columns") or [])]
+	ok("S43d report has type columns",
+		all(f in S43d_cols for f in ("custody_type", "total_funded", "current_balance")),
+		str(S43d_cols))
+
+	# S43e: Dashboard open count notifications
+	print("-- S43e: Dashboard open count notifications (zero SQL 1054 errors) --")
+	S43e_pe = client.call("frappe.desk.notifications.get_open_count", doctype="Payment Entry", name=S42_pe_name)
+	ok("S43e Payment Entry dashboard get_open_count succeeds", not S43e_pe.get("_error"), S43e_pe.get("_server_messages"))
+	S43e_emp = client.call("frappe.desk.notifications.get_open_count", doctype="Employee", name=employee)
+	ok("S43e Employee dashboard get_open_count succeeds", not S43e_emp.get("_error"), S43e_emp.get("_server_messages"))
+	S43e_cust = client.call("frappe.desk.notifications.get_open_count", doctype="Custody", name=S42_c)
+	ok("S43e Custody dashboard get_open_count succeeds", not S43e_cust.get("_error"), S43e_cust.get("_server_messages"))
 
 	# ---- cleanup ----
 	if not args.keep:

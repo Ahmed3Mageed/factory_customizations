@@ -63,6 +63,8 @@ def create_custody_settings():
 		frappe.db.set_single_value("Custody Settings", "allow_cross_employee_transfer", 0)
 	if frappe.db.get_single_value("Custody Settings", "require_transfer_approval") is None:
 		frappe.db.set_single_value("Custody Settings", "require_transfer_approval", 0)
+	if frappe.db.get_single_value("Custody Settings", "allow_multiple_open_custodies") is None:
+		frappe.db.set_single_value("Custody Settings", "allow_multiple_open_custodies", 1)
 
 
 def create_custom_fields():
@@ -92,6 +94,8 @@ def sync_workspace_and_reports():
 		"employee_statement",
 		"custody_aging",
 		"reimbursement_outstanding",
+		"employee_custody_summary",
+		"custody_by_type",
 	):
 		try:
 			frappe.reload_doc("custody", "report", report, force=True)
@@ -103,6 +107,8 @@ def sync_workspace_and_reports():
 		"total_outstanding_balance",
 		"pending_request_approvals",
 		"pending_transfer_approvals",
+		"overdue_custodies",
+		"replenishments_this_month",
 	):
 		try:
 			frappe.reload_doc("custody", "number_card", card, force=True)

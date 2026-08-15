@@ -87,6 +87,15 @@ def get_custody_settings(company):
 	return None
 
 
+def get_custody_setting(fieldname):
+	"""Read a single value from Custody Settings directly from tabSingles."""
+	val = frappe.db.sql(
+		"select value from `tabSingles` where doctype = 'Custody Settings' and field = %s",
+		(fieldname,),
+	)
+	return val[0][0] if val and val[0] else None
+
+
 def get_default_account(company, field):
 	"""Resolve a default account: Custody Settings -> Company fallback. Never hard-coded."""
 	settings = get_custody_settings(company)
@@ -98,6 +107,8 @@ def get_default_account(company, field):
 		return company_doc.get("default_employee_advance_account")
 	if field == "employee_payable_account":
 		return company_doc.get("default_payable_account")
+	if field == "expense_account":
+		return company_doc.get("default_expense_account")
 	if field in ("payment_account", "return_to_account"):
 		return company_doc.get("default_cash_account")
 	return None
@@ -647,6 +658,12 @@ def submit_payment_entry(
 	dependency_field=None,
 	dependency_value=None,
 	remark=None,
+	mode_of_payment=None,
+	reference_no=None,
+	reference_date=None,
+	bank_charges_account=None,
+	bank_charges_amount=None,
+	bank_charges_cost_center=None,
 ):
 	"""Create and submit a standard Payment Entry (Pay/Receive). Returns the PE name.
 
@@ -675,10 +692,32 @@ def submit_payment_entry(
 	pe.paid_to = paid_to
 	pe.paid_amount = amount
 	pe.received_amount = amount
-	pe.reference_no = "{0}-{1}".format(reference_doc.doctype, reference_doc.name)
-	pe.reference_date = posting_date
+
+	if mode_of_payment and frappe.get_meta("Payment Entry").has_field("mode_of_payment"):
+		pe.mode_of_payment = mode_of_payment
+
+	pe.reference_no = reference_no or "{0}-{1}".format(reference_doc.doctype, reference_doc.name)
+	pe.reference_date = reference_date or posting_date
 	pe.custom_remarks = 1
 	pe.remarks = remark or _("Custody {0} - {1} {2}").format(custody or reference_doc.name, payment_type, amount)
+
+	if bank_charges_amount and flt(bank_charges_amount) > 0:
+		if not bank_charges_account:
+			frappe.throw(_("Bank Charges Account is mandatory when bank charges amount is set."))
+		charges_amount = flt(bank_charges_amount)
+		charges_cost_center = bank_charges_cost_center or frappe.get_cached_value("Company", company, "cost_center")
+		pe.append("deductions", {
+			"account": bank_charges_account,
+			"amount": charges_amount,
+			"cost_center": charges_cost_center,
+			"description": _("Bank transaction charges for {0}").format(custody or reference_doc.name),
+		})
+		if payment_type == "Pay":
+			pe.paid_amount = amount + charges_amount
+			pe.received_amount = amount
+		else:
+			pe.paid_amount = amount
+			pe.received_amount = amount - charges_amount
 
 	if custody and frappe.get_meta("Payment Entry").has_field("custody"):
 		pe.custody = custody

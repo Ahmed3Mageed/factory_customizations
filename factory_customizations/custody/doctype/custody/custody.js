@@ -10,8 +10,25 @@ frappe.ui.form.on("Custody", {
 				frm.add_custom_button(
 					__("Fund"),
 					function () {
-						frappe.prompt(
-							[
+						const d = new frappe.ui.Dialog({
+							title: __("Fund Custody - {0}", [frm.doc.name]),
+							fields: [
+								{
+									fieldname: "mode_of_payment",
+									label: __("Mode of Payment"),
+									fieldtype: "Link",
+									options: "Mode of Payment",
+									onchange: function () {
+										const val = d.get_value("mode_of_payment");
+										if (val) {
+											frappe.db.get_value("Mode of Payment Account", { parent: val, company: frm.doc.company }, "default_account").then((r) => {
+												if (r && r.message && r.message.default_account) {
+													d.set_value("payment_account", r.message.default_account);
+												}
+											});
+										}
+									},
+								},
 								{
 									fieldname: "payment_account",
 									label: __("Payment Account (Cash/Bank)"),
@@ -32,16 +49,74 @@ frappe.ui.form.on("Custody", {
 									default: frm.doc.issue_date || frappe.datetime.get_today(),
 									reqd: 1,
 								},
+								{
+									fieldtype: "Section Break",
+									label: __("Cheque / Reference Details"),
+									collapsible: 1,
+								},
+								{
+									fieldname: "reference_no",
+									label: __("Cheque / Reference No"),
+									fieldtype: "Data",
+								},
+								{
+									fieldname: "reference_date",
+									label: __("Cheque / Reference Date"),
+									fieldtype: "Date",
+								},
+								{
+									fieldtype: "Section Break",
+									label: __("Bank Charges / Deductions"),
+									collapsible: 1,
+								},
+								{
+									fieldname: "bank_charges_amount",
+									label: __("Bank Charges / Fee Amount"),
+									fieldtype: "Currency",
+								},
+								{
+									fieldname: "bank_charges_account",
+									label: __("Bank Charges Account"),
+									fieldtype: "Link",
+									options: "Account",
+									get_query: function () {
+										return {
+											filters: { company: frm.doc.company, is_group: 0 },
+										};
+									},
+								},
+								{
+									fieldname: "bank_charges_cost_center",
+									label: __("Cost Center"),
+									fieldtype: "Link",
+									options: "Cost Center",
+									get_query: function () {
+										return {
+											filters: { company: frm.doc.company, is_group: 0 },
+										};
+									},
+								},
 							],
-							function (values) {
+							primary_action_label: __("Issue Payment"),
+							primary_action(values) {
+								if (flt(values.bank_charges_amount) > 0 && !values.bank_charges_account) {
+									frappe.msgprint(__("Bank Charges Account is required when bank charges amount is set."));
+									return;
+								}
+								d.hide();
 								frm.call("fund_custody", {
 									payment_account: values.payment_account,
 									posting_date: values.posting_date,
+									mode_of_payment: values.mode_of_payment,
+									reference_no: values.reference_no,
+									reference_date: values.reference_date,
+									bank_charges_account: values.bank_charges_account,
+									bank_charges_amount: values.bank_charges_amount,
+									bank_charges_cost_center: values.bank_charges_cost_center,
 								}).then(() => frm.reload_doc());
 							},
-							__("Fund Custody"),
-							__("Issue Payment")
-						);
+						});
+						d.show();
 					}
 				).addClass("btn-primary");
 			}

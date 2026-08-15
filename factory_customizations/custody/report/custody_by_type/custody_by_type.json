@@ -1,0 +1,56 @@
+{
+ "add_total_row": 1,
+ "columns": [],
+ "creation": "2026-01-01 00:00:00.000000",
+ "disable_prepared_report": 0,
+ "disabled": 0,
+ "docstatus": 0,
+ "doctype": "Report",
+ "filters": [],
+ "idx": 0,
+ "is_standard": "Yes",
+ "json": "{}",
+ "letterhead": null,
+ "modified": "2026-01-01 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "custody",
+ "name": "Custody by Type",
+ "owner": "Administrator",
+ "prepared_report": 0,
+ "query": "",
+ "ref_doctype": "Custody",
+ "report_name": "Custody by Type",
+ "report_type": "Script Report",
+ "roles": [
+  {
+   "parent": "Custody by Type",
+   "parentfield": "roles",
+   "parenttype": "Report",
+   "role": "System Manager"
+  },
+  {
+   "parent": "Custody by Type",
+   "parentfield": "roles",
+   "parenttype": "Report",
+   "role": "Custody User"
+  },
+  {
+   "parent": "Custody by Type",
+   "parentfield": "roles",
+   "parenttype": "Report",
+   "role": "Custody Approver"
+  },
+  {
+   "parent": "Custody by Type",
+   "parentfield": "roles",
+   "parenttype": "Report",
+   "role": "Accounts User"
+  },
+  {
+   "parent": "Custody by Type",
+   "parentfield": "roles",
+   "parenttype": "Report",
+   "role": "Accounts Manager"
+  }
+ ]
+}

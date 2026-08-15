@@ -1,7 +1,7 @@
 {
  "app": "factory_customizations",
  "charts": [],
- "content": "[{\"id\":\"hd_overview\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Custody Overview</b></span>\",\"col\":12}},{\"id\":\"nc_active\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Active Custodies\",\"col\":3}},{\"id\":\"nc_balance\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Total Outstanding Balance\",\"col\":3}},{\"id\":\"nc_req_appr\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pending Request Approvals\",\"col\":3}},{\"id\":\"nc_trn_appr\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pending Transfer Approvals\",\"col\":3}},{\"id\":\"sp_1\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"hd_actions\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Custody Operations &amp; Reports</b></span>\",\"col\":12}},{\"id\":\"cd_docs\",\"type\":\"card\",\"data\":{\"card_name\":\"Custody Documents\",\"col\":4}},{\"id\":\"cd_ops\",\"type\":\"card\",\"data\":{\"card_name\":\"Movements & Operations\",\"col\":4}},{\"id\":\"cd_reports\",\"type\":\"card\",\"data\":{\"card_name\":\"Financial Reports\",\"col\":4}},{\"id\":\"cd_settings\",\"type\":\"card\",\"data\":{\"card_name\":\"Settings\",\"col\":4}}]",
+  "content": "[{\"id\":\"hd_overview\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Custody Overview</b></span>\",\"col\":12}},{\"id\":\"nc_active\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Active Custodies\",\"col\":4}},{\"id\":\"nc_balance\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Total Outstanding Balance\",\"col\":4}},{\"id\":\"nc_overdue\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Overdue Custodies\",\"col\":4}},{\"id\":\"nc_req_appr\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pending Request Approvals\",\"col\":4}},{\"id\":\"nc_trn_appr\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pending Transfer Approvals\",\"col\":4}},{\"id\":\"nc_replenish\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Total Replenishments This Month\",\"col\":4}},{\"id\":\"sp_1\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"hd_actions\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Custody Operations &amp; Reports</b></span>\",\"col\":12}},{\"id\":\"cd_docs\",\"type\":\"card\",\"data\":{\"card_name\":\"Custody Documents\",\"col\":4}},{\"id\":\"cd_ops\",\"type\":\"card\",\"data\":{\"card_name\":\"Movements & Operations\",\"col\":4}},{\"id\":\"cd_reports\",\"type\":\"card\",\"data\":{\"card_name\":\"Financial Reports\",\"col\":4}},{\"id\":\"cd_settings\",\"type\":\"card\",\"data\":{\"card_name\":\"Settings\",\"col\":4}}]",
  "creation": "2026-01-01 00:00:00.000000",
  "custom_blocks": [],
  "docstatus": 0,
@@ -162,26 +162,48 @@
    "onboard": 0,
    "type": "Link"
   },
-  {
-   "dependencies": "",
-   "hidden": 0,
-   "is_query_report": 1,
-   "label": "Reimbursement Outstanding",
-   "link_count": 0,
-   "link_to": "Reimbursement Outstanding",
-   "link_type": "Report",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "Settings",
-   "link_count": 0,
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Card Break"
-  },
+   {
+    "dependencies": "",
+    "hidden": 0,
+    "is_query_report": 1,
+    "label": "Reimbursement Outstanding",
+    "link_count": 0,
+    "link_to": "Reimbursement Outstanding",
+    "link_type": "Report",
+    "onboard": 0,
+    "type": "Link"
+   },
+   {
+    "dependencies": "",
+    "hidden": 0,
+    "is_query_report": 1,
+    "label": "Employee Custody Summary",
+    "link_count": 0,
+    "link_to": "Employee Custody Summary",
+    "link_type": "Report",
+    "onboard": 0,
+    "type": "Link"
+   },
+   {
+    "dependencies": "",
+    "hidden": 0,
+    "is_query_report": 1,
+    "label": "Custody by Type",
+    "link_count": 0,
+    "link_to": "Custody by Type",
+    "link_type": "Report",
+    "onboard": 0,
+    "type": "Link"
+   },
+   {
+    "hidden": 0,
+    "is_query_report": 0,
+    "label": "Settings",
+    "link_count": 0,
+    "link_type": "DocType",
+    "onboard": 0,
+    "type": "Card Break"
+   },
   {
    "dependencies": "",
    "hidden": 0,
@@ -208,12 +230,20 @@
    "number_card_name": "Total Outstanding Balance"
   },
   {
+   "label": "Overdue Custodies",
+   "number_card_name": "Overdue Custodies"
+  },
+  {
    "label": "Pending Request Approvals",
    "number_card_name": "Pending Request Approvals"
   },
   {
    "label": "Pending Transfer Approvals",
    "number_card_name": "Pending Transfer Approvals"
+  },
+  {
+   "label": "Total Replenishments This Month",
+   "number_card_name": "Total Replenishments This Month"
   }
  ],
  "owner": "Administrator",

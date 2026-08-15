@@ -19,3 +19,4 @@ class CustodySettings(Document):
 			self.remove(row)
 		if dupes:
 			frappe.msgprint(_("Duplicate Company rows were removed."), alert=True)
+		frappe.clear_cache(doctype="Custody Settings")
