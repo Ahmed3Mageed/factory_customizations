@@ -167,22 +167,36 @@
  "module": "custody",
  "name": "Custody Reimbursement",
  "naming_rule": "By \"Naming Series\" field",
- "owner": "Administrator",
- "permissions": [
-  {
-   "amend": 0,
-   "cancel": 0,
-   "create": 1,
-   "delete": 1,
-   "email": 1,
-   "print": 1,
-   "read": 1,
-   "report": 1,
-   "role": "Custody User",
-   "share": 1,
-   "submit": 1,
-   "write": 1
-  },
+  "owner": "Administrator",
+  "permissions": [
+   {
+    "amend": 1,
+    "cancel": 1,
+    "create": 1,
+    "delete": 1,
+    "email": 1,
+    "print": 1,
+    "read": 1,
+    "report": 1,
+    "role": "System Manager",
+    "share": 1,
+    "submit": 1,
+    "write": 1
+   },
+   {
+    "amend": 0,
+    "cancel": 0,
+    "create": 1,
+    "delete": 1,
+    "email": 1,
+    "print": 1,
+    "read": 1,
+    "report": 1,
+    "role": "Custody User",
+    "share": 1,
+    "submit": 1,
+    "write": 1
+   },
   {
    "amend": 0,
    "cancel": 0,

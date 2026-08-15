@@ -82,3 +82,42 @@ def create_custom_fields():
 		dt = field.pop("dt")
 		grouped.setdefault(dt, []).append(field)
 	create_custom_fields(grouped)
+
+
+def sync_workspace_and_reports():
+	"""Ensure workspace, number cards, and reports are reloaded on migrate."""
+	for report in (
+		"custody_balance",
+		"custody_ledger",
+		"employee_statement",
+		"custody_aging",
+		"reimbursement_outstanding",
+	):
+		try:
+			frappe.reload_doc("custody", "report", report, force=True)
+		except Exception:
+			pass
+
+	for card in (
+		"active_custodies",
+		"total_outstanding_balance",
+		"pending_request_approvals",
+		"pending_transfer_approvals",
+	):
+		try:
+			frappe.reload_doc("custody", "number_card", card, force=True)
+		except Exception:
+			pass
+
+	try:
+		if frappe.db.exists("Workspace", "Custody"):
+			frappe.db.sql("DELETE FROM `tabWorkspace Link` WHERE parent = 'Custody'")
+			frappe.db.sql("DELETE FROM `tabWorkspace Shortcut` WHERE parent = 'Custody'")
+			frappe.db.sql("DELETE FROM `tabWorkspace Number Card` WHERE parent = 'Custody'")
+			frappe.db.sql("DELETE FROM `tabWorkspace Custom Block` WHERE parent = 'Custody'")
+			frappe.db.sql("DELETE FROM `tabWorkspace Quick List` WHERE parent = 'Custody'")
+			frappe.db.sql("DELETE FROM `tabWorkspace` WHERE name = 'Custody'")
+		frappe.reload_doc("custody", "workspace", "custody_management", force=True)
+	except Exception:
+		pass
+

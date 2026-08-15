@@ -8,7 +8,7 @@
  "doctype": "Report",
  "filters": [],
  "idx": 0,
- "is_standard": "No",
+ "is_standard": "Yes",
  "json": "{}",
  "letterhead": null,
  "modified": "2026-01-01 00:00:00.000000",
@@ -22,6 +22,12 @@
  "report_name": "Custody Balance",
  "report_type": "Script Report",
  "roles": [
+  {
+   "parent": "Custody Balance",
+   "parentfield": "roles",
+   "parenttype": "Report",
+   "role": "System Manager"
+  },
   {
    "parent": "Custody Balance",
    "parentfield": "roles",

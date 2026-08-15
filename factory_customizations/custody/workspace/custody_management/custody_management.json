@@ -1,0 +1,250 @@
+{
+ "app": "factory_customizations",
+ "charts": [],
+ "content": "[{\"id\":\"hd_overview\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Custody Overview</b></span>\",\"col\":12}},{\"id\":\"nc_active\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Active Custodies\",\"col\":3}},{\"id\":\"nc_balance\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Total Outstanding Balance\",\"col\":3}},{\"id\":\"nc_req_appr\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pending Request Approvals\",\"col\":3}},{\"id\":\"nc_trn_appr\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pending Transfer Approvals\",\"col\":3}},{\"id\":\"sp_1\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"hd_actions\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Custody Operations &amp; Reports</b></span>\",\"col\":12}},{\"id\":\"cd_docs\",\"type\":\"card\",\"data\":{\"card_name\":\"Custody Documents\",\"col\":4}},{\"id\":\"cd_ops\",\"type\":\"card\",\"data\":{\"card_name\":\"Movements & Operations\",\"col\":4}},{\"id\":\"cd_reports\",\"type\":\"card\",\"data\":{\"card_name\":\"Financial Reports\",\"col\":4}},{\"id\":\"cd_settings\",\"type\":\"card\",\"data\":{\"card_name\":\"Settings\",\"col\":4}}]",
+ "creation": "2026-01-01 00:00:00.000000",
+ "custom_blocks": [],
+ "docstatus": 0,
+ "doctype": "Workspace",
+ "for_user": "",
+ "hide_custom": 0,
+ "icon": "retail",
+ "idx": 0,
+ "indicator_color": "",
+ "is_hidden": 0,
+ "label": "Custody Management",
+ "links": [
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody Documents",
+   "link_count": 0,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody Request",
+   "link_count": 0,
+   "link_to": "Custody Request",
+   "link_type": "DocType",
+   "onboard": 1,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody",
+   "link_count": 0,
+   "link_to": "Custody",
+   "link_type": "DocType",
+   "onboard": 1,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody Settlement",
+   "link_count": 0,
+   "link_to": "Custody Settlement",
+   "link_type": "DocType",
+   "onboard": 1,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Movements & Operations",
+   "link_count": 0,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody Transfer",
+   "link_count": 0,
+   "link_to": "Custody Transfer",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody Replenishment",
+   "link_count": 0,
+   "link_to": "Custody Replenishment",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody Return",
+   "link_count": 0,
+   "link_to": "Custody Return",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody Reimbursement",
+   "link_count": 0,
+   "link_to": "Custody Reimbursement",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Financial Reports",
+   "link_count": 0,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Custody Balance",
+   "link_count": 0,
+   "link_to": "Custody Balance",
+   "link_type": "Report",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Custody Ledger",
+   "link_count": 0,
+   "link_to": "Custody Ledger",
+   "link_type": "Report",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Employee Statement",
+   "link_count": 0,
+   "link_to": "Employee Statement",
+   "link_type": "Report",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Custody Aging",
+   "link_count": 0,
+   "link_to": "Custody Aging",
+   "link_type": "Report",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Reimbursement Outstanding",
+   "link_count": 0,
+   "link_to": "Reimbursement Outstanding",
+   "link_type": "Report",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Settings",
+   "link_count": 0,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Custody Settings",
+   "link_count": 0,
+   "link_to": "Custody Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  }
+ ],
+ "modified": "2026-01-01 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "custody",
+ "name": "Custody Management",
+ "number_cards": [
+  {
+   "label": "Active Custodies",
+   "number_card_name": "Active Custodies"
+  },
+  {
+   "label": "Total Outstanding Balance",
+   "number_card_name": "Total Outstanding Balance"
+  },
+  {
+   "label": "Pending Request Approvals",
+   "number_card_name": "Pending Request Approvals"
+  },
+  {
+   "label": "Pending Transfer Approvals",
+   "number_card_name": "Pending Transfer Approvals"
+  }
+ ],
+ "owner": "Administrator",
+ "parent_page": "",
+ "public": 1,
+ "quick_lists": [],
+ "restrict_to_domain": "",
+ "roles": [],
+ "sequence_id": 1.0,
+ "shortcuts": [
+  {
+   "label": "New Custody Request",
+   "link_to": "Custody Request",
+   "type": "DocType"
+  },
+  {
+   "label": "Custody Balance Report",
+   "link_to": "Custody Balance",
+   "type": "Report"
+  },
+  {
+   "label": "Custody Ledger Report",
+   "link_to": "Custody Ledger",
+   "type": "Report"
+  },
+  {
+   "label": "Custody Settings",
+   "link_to": "Custody Settings",
+   "type": "DocType"
+  }
+ ],
+ "title": "Custody",
+ "type": "Workspace"
+}

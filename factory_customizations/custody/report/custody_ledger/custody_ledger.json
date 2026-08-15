@@ -26,6 +26,12 @@
    "parent": "Custody Ledger",
    "parentfield": "roles",
    "parenttype": "Report",
+   "role": "System Manager"
+  },
+  {
+   "parent": "Custody Ledger",
+   "parentfield": "roles",
+   "parenttype": "Report",
    "role": "Custody User"
   },
   {

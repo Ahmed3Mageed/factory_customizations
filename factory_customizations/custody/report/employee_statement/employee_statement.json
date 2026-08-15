@@ -26,6 +26,12 @@
    "parent": "Employee Statement",
    "parentfield": "roles",
    "parenttype": "Report",
+   "role": "System Manager"
+  },
+  {
+   "parent": "Employee Statement",
+   "parentfield": "roles",
+   "parenttype": "Report",
    "role": "Custody User"
   },
   {

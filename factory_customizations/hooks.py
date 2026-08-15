@@ -15,6 +15,12 @@ doctype_js = {
 	"Purchase Invoice": "public/js/purchase_invoice.js",
 }
 
+override_doctype_dashboards = {
+	"Employee": "factory_customizations.custody.dashboard_fixtures.get_employee_dashboard_data",
+	"Purchase Invoice": "factory_customizations.custody.dashboard_fixtures.get_purchase_invoice_dashboard_data",
+	"Payment Entry": "factory_customizations.custody.dashboard_fixtures.get_payment_entry_dashboard_data",
+}
+
 # Fixtures
 # --------
 # fixtures = [
@@ -85,11 +91,13 @@ def after_migrate():
         create_custom_fields,
         create_roles,
         create_custody_settings,
+        sync_workspace_and_reports,
     )
 
     create_custom_fields()
     create_roles()
     create_custody_settings()
+    sync_workspace_and_reports()
 
 
 def after_install():
@@ -97,8 +105,10 @@ def after_install():
         create_custom_fields,
         create_roles,
         create_custody_settings,
+        sync_workspace_and_reports,
     )
 
     create_custom_fields()
     create_roles()
     create_custody_settings()
+    sync_workspace_and_reports()

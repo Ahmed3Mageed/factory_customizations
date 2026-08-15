@@ -1,7 +1,5 @@
 frappe.ui.form.on("Custody Request", {
 	refresh: function (frm) {
-		frm.page.clear_menu();
-
 		if (frm.doc.status === "Pending Approval") {
 			frm.add_custom_button(
 				__("Approve"),
@@ -33,10 +31,16 @@ frappe.ui.form.on("Custody Request", {
 			frm.add_custom_button(
 				__("Create Custody"),
 				function () {
-					frm.call("create_custody").then(() => frm.reload_doc());
+					frm.call("create_custody").then((r) => {
+						if (r && r.message) {
+							frappe.set_route("Form", "Custody", r.message);
+						} else {
+							frm.reload_doc();
+						}
+					});
 				},
-				__("Actions")
-			);
+				__("Create")
+			).addClass("btn-primary");
 		}
 	},
 });

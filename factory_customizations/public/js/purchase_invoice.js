@@ -95,7 +95,7 @@ frappe.ui.form.on("Purchase Invoice", {
 					});
 					d.show();
 				},
-				__("Actions")
+				__("Create")
 			);
 		}
 	},

@@ -26,6 +26,12 @@
    "parent": "Custody Aging",
    "parentfield": "roles",
    "parenttype": "Report",
+   "role": "System Manager"
+  },
+  {
+   "parent": "Custody Aging",
+   "parentfield": "roles",
+   "parenttype": "Report",
    "role": "Custody User"
   },
   {

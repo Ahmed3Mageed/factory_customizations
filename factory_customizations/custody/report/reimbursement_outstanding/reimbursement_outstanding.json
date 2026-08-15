@@ -26,6 +26,12 @@
    "parent": "Reimbursement Outstanding",
    "parentfield": "roles",
    "parenttype": "Report",
+   "role": "System Manager"
+  },
+  {
+   "parent": "Reimbursement Outstanding",
+   "parentfield": "roles",
+   "parenttype": "Report",
    "role": "Custody User"
   },
   {
