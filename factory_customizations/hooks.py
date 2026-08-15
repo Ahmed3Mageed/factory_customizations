@@ -15,6 +15,14 @@ doctype_js = {
 	"Purchase Invoice": "public/js/purchase_invoice.js",
 }
 
+override_doctype_class = {
+	"Payment Entry": "factory_customizations.custody.overrides.payment_entry.CustodyPaymentEntry",
+}
+
+override_whitelisted_methods = {
+	"erpnext.accounts.doctype.payment_entry.payment_entry.get_reference_details": "factory_customizations.custody.overrides.payment_entry.get_custody_payment_reference_details",
+}
+
 override_doctype_dashboards = {
 	"Employee": "factory_customizations.custody.dashboard_fixtures.get_employee_dashboard_data",
 	"Purchase Invoice": "factory_customizations.custody.dashboard_fixtures.get_purchase_invoice_dashboard_data",

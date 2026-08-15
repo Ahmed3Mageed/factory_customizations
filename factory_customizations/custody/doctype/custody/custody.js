@@ -221,6 +221,20 @@ frappe.ui.form.on("Custody", {
 					__("Actions")
 				);
 			}
+
+			// 4. Ledger view action
+			if (can_fund) {
+				frm.add_custom_button(
+					__("View Custody Ledger"),
+					function () {
+						frappe.set_route("query-report", "Custody Ledger", {
+							company: frm.doc.company,
+							custody: frm.doc.name,
+						});
+					},
+					__("Actions")
+				);
+			}
 		}
 
 		if (!frm.is_new() && frm.doc.docstatus === 2 && can_close) {

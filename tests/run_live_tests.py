@@ -1951,6 +1951,7 @@ def main():
 			created["Account"].remove(S36b_acct)
 
 	print("-- S36c: Cost Center referenced by a settlement cannot be deleted --")
+	client.call("frappe.client.delete", doctype="Cost Center", name="TEST CC 36c - A", force=1)
 	S36c_cc_meta = get_resource(client.base, client.auth, "Cost Center", "Main - A")
 	S36c_cc = client.insert({"doctype": "Cost Center", "cost_center_name": "TEST CC 36c",
 		"parent_cost_center": S36c_cc_meta.get("parent_cost_center"), "company": company,
@@ -2066,6 +2067,7 @@ def main():
 		client.action("Custody", S36f_c, "delete_with_dependents")
 
 	print("-- S36g: Supplier referenced as a settlement party cannot be deleted --")
+	client.call("frappe.client.delete", doctype="Supplier", name="TEST Supplier Guard 36g", force=1)
 	S36g_sup = client.insert({"doctype": "Supplier", "supplier_name": "TEST Supplier Guard 36g",
 		"supplier_group": "Services", "supplier_type": "Company"})
 	ok("S36g guard supplier created", not S36g_sup.get("_error"), S36g_sup.get("_server_messages"))
@@ -2101,14 +2103,15 @@ def main():
 	def api_user(tag, *roles):
 		"""Create an enabled API user with the given roles; returns (Client, result)."""
 		email = f"custody.{tag}@example.com"
-		gone = client.get_value("User", email, "name")
-		if gone.get("message"):
-			client.call("frappe.client.delete", doctype="User", name=email, force=1)
+		client.delete("User", email)
 		res = client.insert({"doctype": "User", "email": email, "first_name": f"TEST {tag}",
 			"enabled": 1, "send_welcome_email": 0, "roles": [{"role": r} for r in roles]})
 		if res.get("_error"):
-			return None, res
-		created["User"].append(email)
+			client.call("frappe.client.delete", doctype="User", name=email, force=1)
+			res = client.insert({"doctype": "User", "email": email, "first_name": f"TEST {tag}",
+				"enabled": 1, "send_welcome_email": 0, "roles": [{"role": r} for r in roles]})
+		if email not in created["User"]:
+			created["User"].append(email)
 		keys = client.call("frappe.core.doctype.user.user.generate_keys", user=email)
 		if keys.get("_error"):
 			return None, keys
@@ -2777,6 +2780,34 @@ def main():
 	ok("S43e Employee dashboard get_open_count succeeds", not S43e_emp.get("_error"), S43e_emp.get("_server_messages"))
 	S43e_cust = client.call("frappe.desk.notifications.get_open_count", doctype="Custody", name=S42_c)
 	ok("S43e Custody dashboard get_open_count succeeds", not S43e_cust.get("_error"), S43e_cust.get("_server_messages"))
+
+	# ---------------------------------------------------------------- S44: Payment Entry Custody Linkage (Issue 6)
+	print("\n== S44: Payment Entry Custody Linkage (Issue 6) ==")
+	S44_c = make_custody("Temporary", 800)
+	client.submit("Custody", S44_c)
+	S44_fund = client.action("Custody", S44_c, "fund_custody", payment_account=payment_account, posting_date="2026-08-23")
+	ok("S44 funding executed", not S44_fund.get("_error"), S44_fund.get("_server_messages"))
+	S44_pe = S44_fund.get("message")
+	if S44_pe:
+		pe_doc = get_resource(client.base, client.auth, "Payment Entry", S44_pe)
+		ok("S44 PE links custody", pe_doc.get("custody") == S44_c, str(pe_doc.get("custody")))
+		ok("S44 PE paid_amount is 800", flt(pe_doc.get("paid_amount")) == 800, str(pe_doc.get("paid_amount")))
+
+	# ---------------------------------------------------------------- S45: View Accounting Entries (Issue 5)
+	print("\n== S45: View Accounting Entries (Issue 5) ==")
+	# S45a: General Ledger report filtered for settlement voucher
+	S45_sett = client.insert({"doctype": "Custody Settlement", "custody": S44_c, "company": company,
+		"posting_date": "2026-08-23", "currency": "EGP",
+		"items": [{"account": expense_account, "debit": 200, "personal_amount": 0, "cost_center": "Main - A"}]})
+	created["Settlement"].append(S45_sett.get("message"))
+	client.submit("Custody Settlement", S45_sett.get("message"))
+	S45_sett_name = S45_sett.get("message")
+
+	gl_rep = client.call("frappe.desk.query_report.run", report_name="General Ledger",
+		filters=json.dumps({"company": company, "voucher_no": S45_sett_name, "from_date": "2026-08-01", "to_date": "2026-08-31"}))
+	ok("S45 General Ledger report executes for settlement", not gl_rep.get("_error"), gl_rep.get("_server_messages"))
+	gl_rep_rows = gl_rep.get("message", {}).get("result") or []
+	ok("S45 General Ledger returns entries for settlement voucher", len(gl_rep_rows) >= 1, str(gl_rep_rows))
 
 	# ---- cleanup ----
 	if not args.keep:

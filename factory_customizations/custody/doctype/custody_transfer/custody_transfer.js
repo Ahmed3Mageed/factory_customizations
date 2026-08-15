@@ -43,6 +43,27 @@ frappe.ui.form.on("Custody Transfer", {
 					__("Approval")
 				);
 			}
+		if (frm.doc.docstatus === 1) {
+			const can_view_ledger = frappe.user.has_role(["Accounts User", "Accounts Manager", "System Manager"]) || frappe.session.user === "Administrator";
+			if (can_view_ledger) {
+				frm.add_custom_button(
+					__("View Accounting Entries"),
+					function () {
+						if (frm.doc.journal_entry) {
+							frappe.set_route("query-report", "General Ledger", {
+								voucher_no: frm.doc.journal_entry,
+								company: frm.doc.company,
+							});
+						} else {
+							frappe.set_route("query-report", "Custody Ledger", {
+								company: frm.doc.company,
+								custody: frm.doc.source_custody,
+							});
+						}
+					},
+					__("Actions")
+				);
+			}
 		}
 	},
 });

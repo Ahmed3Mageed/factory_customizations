@@ -55,6 +55,15 @@ class Custody(Document):
 	def on_update_after_submit(self):
 		self.update_custody_status()
 
+	def before_cancel(self):
+		self.ignore_linked_doctypes = (
+			"GL Entry",
+			"Payment Ledger Entry",
+			"Repost Item Valuation",
+			"Repost Payment Ledger",
+			"Repost Accounting Ledger",
+		)
+
 	def on_cancel(self):
 		# Cascade in reverse accounting order:
 		# Reimbursement -> Return -> Replenishment -> Settlement -> Funding PE.
@@ -383,7 +392,7 @@ class Custody(Document):
 		):
 			frappe.delete_doc("Custody Transfer", name, force=True, ignore_missing=True)
 
-		frappe.delete_doc("Custody", self.name)
+		frappe.delete_doc("Custody", self.name, ignore_doctypes=["GL Entry", "Payment Ledger Entry"])
 		return True
 
 	# ------------------------------------------------------------------

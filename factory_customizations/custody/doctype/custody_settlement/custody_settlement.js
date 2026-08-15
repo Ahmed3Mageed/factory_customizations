@@ -19,7 +19,7 @@ frappe.ui.form.on("Custody Settlement", {
 		}
 	},
 
- refresh: function (frm) {
+	refresh: function (frm) {
 		if (frm.is_new()) {
 			frm.set_value("posting_date", frappe.datetime.get_today());
 		}
@@ -29,6 +29,22 @@ frappe.ui.form.on("Custody Settlement", {
 			frm.toggle_display("multi_custody_section", !!enabled);
 			frm.toggle_display("funding_allocations", !!enabled);
 		});
+
+		if (frm.doc.docstatus === 1) {
+			const can_view_ledger = frappe.user.has_role(["Accounts User", "Accounts Manager", "System Manager"]) || frappe.session.user === "Administrator";
+			if (can_view_ledger) {
+				frm.add_custom_button(
+					__("View Accounting Entries"),
+					function () {
+						frappe.set_route("query-report", "General Ledger", {
+							voucher_no: frm.doc.name,
+							company: frm.doc.company,
+						});
+					},
+					__("Actions")
+				);
+			}
+		}
 	},
 
 	recalculate: function (frm) {
