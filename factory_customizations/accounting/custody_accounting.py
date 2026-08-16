@@ -29,7 +29,7 @@ back through a Custody Reimbursement Payment Entry.
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import flt
 
 from erpnext.accounts.utils import get_account_currency
 from erpnext.setup.utils import get_exchange_rate
@@ -94,6 +94,54 @@ def get_custody_setting(fieldname):
 		(fieldname,),
 	)
 	return val[0][0] if val and val[0] else None
+
+
+def validate_custody_policy(employee, amount, amount_label=None):
+	"""Enforce the Custody Settings policy limits shared by Custody and Custody Request.
+
+	- max_custody_amount: ceiling on a single custody.
+	- allow_multiple_open_custodies: at most one open custody per employee.
+	- max_active_custodies_per_employee: cap on simultaneous open custodies.
+
+	``amount_label`` prefixes the max-amount message ("Custody amount" /
+	"Requested amount") so each caller keeps its exact user-facing wording.
+	"""
+	amount = flt(amount)
+	label = amount_label or _("Amount")
+
+	max_amount = flt(get_custody_setting("max_custody_amount"))
+	if max_amount > 0 and amount > max_amount:
+		frappe.throw(
+			_("{0} {1} exceeds the maximum allowed custody limit of {2} configured in Custody Settings.").format(
+				label, amount, max_amount
+			)
+		)
+
+	allow_multiple = get_custody_setting("allow_multiple_open_custodies")
+	if allow_multiple is not None and str(allow_multiple) == "0":
+		open_count = frappe.db.count(
+			"Custody",
+			{"employee": employee, "docstatus": 1, "status": ["in", ["Issued", "Active", "Partially Settled", "Awaiting Funding"]]}
+		)
+		if open_count > 0:
+			frappe.throw(
+				_("Employee {0} already has an active custody. Multiple open custodies are disabled in Custody Settings.").format(
+					employee
+				)
+			)
+
+	max_active = flt(get_custody_setting("max_active_custodies_per_employee"))
+	if max_active and int(max_active) > 0:
+		open_count = frappe.db.count(
+			"Custody",
+			{"employee": employee, "docstatus": 1, "status": ["in", ["Issued", "Active", "Partially Settled", "Awaiting Funding"]]}
+		)
+		if open_count >= int(max_active):
+			frappe.throw(
+				_("Employee {0} has reached the maximum limit of {1} active custodies allowed simultaneously.").format(
+					employee, int(max_active)
+				)
+			)
 
 
 def get_default_account(company, field):
@@ -282,15 +330,33 @@ def get_current_balance(custody_name):
 get_custody_balance = get_current_balance
 
 
+def get_custody_stats(custody_name):
+	"""Aggregate the balance/stats used by the custody reports for one custody.
+
+	Issues exactly the same underlying queries each report previously issued
+	inline, so returned numbers (and query pattern) are unchanged. Values are
+	normalised with flt(); custody_balance previously assigned some raw Decimal
+	columns — numerically identical and serializes identically in reports."""
+	totals = get_custody_totals(custody_name)
+	personal = flt(totals.total_personal)
+	reimbursed = flt(get_total_reimbursed_submitted(custody_name))
+	return frappe._dict(
+		{
+			"funded": flt(get_funded_amount(custody_name)),
+			"replenished": flt(get_submitted_replenished_amount(custody_name)),
+			"settled": flt(totals.custody_consumed),
+			"returned": flt(get_total_returned_amount(custody_name)),
+			"balance": flt(get_current_balance(custody_name)),
+			"personal": personal,
+			"reimbursed": reimbursed,
+			"reimbursement_due": max(0.0, personal - reimbursed),
+		}
+	)
+
+
 def get_total_personal_submitted(custody_name):
 	"""Sum of employee-personal funding across submitted settlements."""
 	return get_custody_totals(custody_name).total_personal
-
-
-def get_available_balance(custody_name):
-	"""Balance available for new consumption. Recalculated AFTER the caller
-	acquires the row lock (see lock_custody)."""
-	return get_current_balance(custody_name)
 
 
 def lock_custody(custody_name):
@@ -343,10 +409,6 @@ def get_dependent_documents(custody_name, include_draft=False):
 			filters["custody"] = custody_name
 			result[doctype] = frappe.get_all(doctype, filters=filters, pluck="name")
 	return result
-
-
-def get_submitted_dependents(custody_name):
-	return get_dependent_documents(custody_name, include_draft=False)
 
 
 def get_custody_dependency_closure(custody_name):
@@ -584,15 +646,6 @@ def validate_reference(doc, item):
 # Journal Entry line helpers
 # ---------------------------------------------------------------------------
 
-def resolve_cost_center(account, company, provided=None):
-	if provided:
-		return provided
-	root_type = frappe.get_cached_value("Account", account, "root_type")
-	if root_type in ("Income", "Expense"):
-		return frappe.get_cached_value("Company", company, "cost_center")
-	return None
-
-
 def make_amount_fields(row, account, amount, company, posting_date, side):
 	"""Populate amount fields on a JE account row honouring currency conventions.
 
@@ -621,23 +674,6 @@ def make_amount_fields(row, account, amount, company, posting_date, side):
 		else:
 			row["credit_in_account_currency"] = amount
 			row["credit"] = amount * exchange_rate
-
-
-def base_line(account, company, posting_date, side, amount, cost_center=None, project=None):
-	row = {"account": account}
-	make_amount_fields(row, account, amount, company, posting_date, side)
-	if cost_center:
-		row["cost_center"] = cost_center
-	if project:
-		row["project"] = project
-	return row
-
-
-def party_line(account, party_type, party, company, posting_date, side, amount, cost_center=None, project=None):
-	row = base_line(account, company, posting_date, side, amount, cost_center, project)
-	row["party_type"] = party_type
-	row["party"] = party
-	return row
 
 
 # ---------------------------------------------------------------------------
@@ -674,8 +710,6 @@ def submit_payment_entry(
 	The PE is linked back to the custody (and optionally its source document) through
 	app-owned Link fields so cancellation/deletion can be cascaded explicitly.
 	"""
-	from erpnext.accounts.utils import get_account_currency as _acc_cur
-
 	amount = flt(amount)
 	if amount <= 0:
 		frappe.throw(_("Payment amount must be greater than zero."))

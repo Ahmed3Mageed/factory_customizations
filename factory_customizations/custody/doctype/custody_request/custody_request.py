@@ -7,7 +7,7 @@ from frappe.model.document import Document
 from frappe.utils import flt
 
 from factory_customizations.accounting.authorization import require_custody_roles
-from factory_customizations.accounting.custody_accounting import get_custody_setting
+from factory_customizations.accounting.custody_accounting import validate_custody_policy
 
 
 class CustodyRequest(Document):
@@ -39,39 +39,7 @@ class CustodyRequest(Document):
 			self.currency = frappe.get_cached_value("Company", self.company, "default_currency")
 
 		# Custody Settings policy limits
-		max_amount = flt(get_custody_setting("max_custody_amount"))
-		if max_amount > 0 and flt(self.requested_amount) > max_amount:
-			frappe.throw(
-				_("Requested amount {0} exceeds the maximum allowed custody limit of {1} configured in Custody Settings.").format(
-					flt(self.requested_amount), max_amount
-				)
-			)
-
-		allow_multiple = get_custody_setting("allow_multiple_open_custodies")
-		if allow_multiple is not None and str(allow_multiple) == "0":
-			open_count = frappe.db.count(
-				"Custody",
-				{"employee": self.employee, "docstatus": 1, "status": ["in", ["Issued", "Active", "Partially Settled", "Awaiting Funding"]]}
-			)
-			if open_count > 0:
-				frappe.throw(
-					_("Employee {0} already has an active custody. Multiple open custodies are disabled in Custody Settings.").format(
-						self.employee
-					)
-				)
-
-		max_active = flt(get_custody_setting("max_active_custodies_per_employee"))
-		if max_active and int(max_active) > 0:
-			open_count = frappe.db.count(
-				"Custody",
-				{"employee": self.employee, "docstatus": 1, "status": ["in", ["Issued", "Active", "Partially Settled", "Awaiting Funding"]]}
-			)
-			if open_count >= int(max_active):
-				frappe.throw(
-					_("Employee {0} has reached the maximum limit of {1} active custodies allowed simultaneously.").format(
-						self.employee, int(max_active)
-					)
-				)
+		validate_custody_policy(self.employee, self.requested_amount, amount_label=_("Requested amount"))
 
 	# ------------------------------------------------------------------
 	# Approval workflow
@@ -116,6 +84,7 @@ class CustodyRequest(Document):
 
 	@frappe.whitelist()
 	def create_custody(self):
+		self.check_permission("write")
 		if self.status != "Approved":
 			frappe.throw(_("Custody can only be created from an approved request."))
 		if self.custody:

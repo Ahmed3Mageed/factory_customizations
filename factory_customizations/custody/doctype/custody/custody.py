@@ -6,7 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, getdate
 
-from erpnext.accounts.utils import get_account_currency
+from erpnext.accounts.utils import get_account_currency as _get_account_currency
 
 from factory_customizations.accounting.authorization import require_custody_roles
 from factory_customizations.accounting.custody_accounting import (
@@ -14,7 +14,6 @@ from factory_customizations.accounting.custody_accounting import (
 	cancel_payment_entry,
 	get_custody_balance,
 	get_custody_dependency_closure,
-	get_custody_setting,
 	get_custody_totals,
 	get_default_account,
 	get_submitted_replenished_amount,
@@ -22,6 +21,7 @@ from factory_customizations.accounting.custody_accounting import (
 	lock_custodies,
 	submit_payment_entry,
 	validate_custody_account,
+	validate_custody_policy,
 	validate_employee_payable_account,
 	validate_payment_account,
 )
@@ -105,39 +105,7 @@ class Custody(Document):
 
 		# Custody Settings policy limits (enforced on draft/new custodies)
 		if self.docstatus == 0:
-			max_amount = flt(get_custody_setting("max_custody_amount"))
-			if max_amount > 0 and flt(self.amount) > max_amount:
-				frappe.throw(
-					_("Custody amount {0} exceeds the maximum allowed custody limit of {1} configured in Custody Settings.").format(
-						flt(self.amount), max_amount
-					)
-				)
-
-			allow_multiple = get_custody_setting("allow_multiple_open_custodies")
-			if allow_multiple is not None and str(allow_multiple) == "0":
-				open_count = frappe.db.count(
-					"Custody",
-					{"employee": self.employee, "docstatus": 1, "status": ["in", ["Issued", "Active", "Partially Settled", "Awaiting Funding"]]}
-				)
-				if open_count > 0:
-					frappe.throw(
-						_("Employee {0} already has an active custody. Multiple open custodies are disabled in Custody Settings.").format(
-							self.employee
-						)
-					)
-
-			max_active = flt(get_custody_setting("max_active_custodies_per_employee"))
-			if max_active and int(max_active) > 0:
-				open_count = frappe.db.count(
-					"Custody",
-					{"employee": self.employee, "docstatus": 1, "status": ["in", ["Issued", "Active", "Partially Settled", "Awaiting Funding"]]}
-				)
-				if open_count >= int(max_active):
-					frappe.throw(
-						_("Employee {0} has reached the maximum limit of {1} active custodies allowed simultaneously.").format(
-							self.employee, int(max_active)
-						)
-					)
+			validate_custody_policy(self.employee, self.amount, amount_label=_("Custody amount"))
 
 	def set_default_accounts(self):
 		if not self.custody_account:
@@ -275,19 +243,6 @@ class Custody(Document):
 	# ------------------------------------------------------------------
 	# Cancellation / deletion cascade
 	# ------------------------------------------------------------------
-
-	def get_submitted_settlements(self):
-		return frappe.get_all(
-			"Custody Settlement", filters={"custody": self.name, "docstatus": 1}, pluck="name"
-		)
-
-	def get_submitted_transfers(self):
-		return frappe.get_all(
-			"Custody Transfer",
-			filters={"docstatus": 1},
-			or_filters={"source_custody": self.name, "destination_custody": self.name},
-			pluck="name",
-		)
 
 	def cascade_cancel_dependents(self):
 		"""Cancel all submitted dependents (each cancels its own PE/JE) inside this transaction."""
@@ -494,4 +449,4 @@ class Custody(Document):
 
 	@frappe.whitelist()
 	def get_account_currency(self, account):
-		return get_account_currency(account)
+		return _get_account_currency(account)

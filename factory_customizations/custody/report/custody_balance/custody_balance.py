@@ -3,12 +3,7 @@
 
 import frappe
 
-from factory_customizations.accounting.custody_accounting import (
-	get_current_balance,
-	get_custody_totals,
-	get_submitted_replenished_amount,
-	get_total_returned_amount,
-)
+from factory_customizations.accounting.custody_accounting import get_custody_stats
 
 
 def execute(filters=None):
@@ -54,12 +49,12 @@ def get_data(filters):
 
 	data = []
 	for c in custodies:
-		totals = get_custody_totals(c.name)
-		c.total_replenished = get_submitted_replenished_amount(c.name)
-		c.total_settled = totals.custody_consumed
-		c.total_personal = totals.total_personal
-		c.total_returned = get_total_returned_amount(c.name)
-		c.balance = get_current_balance(c.name)
+		stats = get_custody_stats(c.name)
+		c.total_replenished = stats.replenished
+		c.total_settled = stats.settled
+		c.total_personal = stats.personal
+		c.total_returned = stats.returned
+		c.balance = stats.balance
 		data.append(c)
 
 	return data

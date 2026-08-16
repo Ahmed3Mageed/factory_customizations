@@ -3,16 +3,8 @@
 
 import frappe
 from frappe import _
-from frappe.utils import flt
 
-from factory_customizations.accounting.custody_accounting import (
-	get_current_balance,
-	get_custody_totals,
-	get_funded_amount,
-	get_submitted_replenished_amount,
-	get_total_reimbursed_submitted,
-	get_total_returned_amount,
-)
+from factory_customizations.accounting.custody_accounting import get_custody_stats
 
 
 def execute(filters=None):
@@ -73,15 +65,15 @@ def get_data(filters):
 
 	data = []
 	for c in custodies:
-		totals = get_custody_totals(c.custody)
-		funded = flt(get_funded_amount(c.custody))
-		replenished = flt(get_submitted_replenished_amount(c.custody))
-		settled = flt(totals.custody_consumed)
-		returned = flt(get_total_returned_amount(c.custody))
-		balance = flt(get_current_balance(c.custody))
-		personal = flt(totals.total_personal)
-		reimbursed = flt(get_total_reimbursed_submitted(c.custody))
-		due = max(0.0, personal - reimbursed)
+		stats = get_custody_stats(c.custody)
+		funded = stats.funded
+		replenished = stats.replenished
+		settled = stats.settled
+		returned = stats.returned
+		balance = stats.balance
+		personal = stats.personal
+		reimbursed = stats.reimbursed
+		due = stats.reimbursement_due
 
 		row = {
 			"employee": c.employee,

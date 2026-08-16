@@ -3,16 +3,9 @@
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import getdate
 
-from factory_customizations.accounting.custody_accounting import (
-	get_current_balance,
-	get_custody_totals,
-	get_funded_amount,
-	get_submitted_replenished_amount,
-	get_total_reimbursed_submitted,
-	get_total_returned_amount,
-)
+from factory_customizations.accounting.custody_accounting import get_custody_stats
 
 
 def execute(filters=None):
@@ -96,14 +89,14 @@ def get_data(filters):
 		if c.status in ("Issued", "Active", "Partially Settled"):
 			rec["active_custodies"] += 1
 
-		totals = get_custody_totals(c.custody)
-		rec["total_funded"] += flt(get_funded_amount(c.custody))
-		rec["total_replenished"] += flt(get_submitted_replenished_amount(c.custody))
-		rec["total_settled"] += flt(totals.custody_consumed)
-		rec["total_returned"] += flt(get_total_returned_amount(c.custody))
-		rec["current_balance"] += flt(get_current_balance(c.custody))
-		rec["total_personal"] += flt(totals.total_personal)
-		rec["total_reimbursed"] += flt(get_total_reimbursed_submitted(c.custody))
+		stats = get_custody_stats(c.custody)
+		rec["total_funded"] += stats.funded
+		rec["total_replenished"] += stats.replenished
+		rec["total_settled"] += stats.settled
+		rec["total_returned"] += stats.returned
+		rec["current_balance"] += stats.balance
+		rec["total_personal"] += stats.personal
+		rec["total_reimbursed"] += stats.reimbursed
 
 	data = list(employees_map.values())
 	for row in data:

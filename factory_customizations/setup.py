@@ -100,7 +100,10 @@ def sync_workspace_and_reports():
 		try:
 			frappe.reload_doc("custody", "report", report, force=True)
 		except Exception:
-			pass
+			frappe.log_error(
+				title="factory_customizations: reload custody report {0}".format(report),
+				message=frappe.get_traceback(),
+			)
 
 	for card in (
 		"active_custodies",
@@ -113,7 +116,10 @@ def sync_workspace_and_reports():
 		try:
 			frappe.reload_doc("custody", "number_card", card, force=True)
 		except Exception:
-			pass
+			frappe.log_error(
+				title="factory_customizations: reload custody number card {0}".format(card),
+				message=frappe.get_traceback(),
+			)
 
 	try:
 		if frappe.db.exists("Workspace", "Custody"):
@@ -125,5 +131,8 @@ def sync_workspace_and_reports():
 			frappe.db.sql("DELETE FROM `tabWorkspace` WHERE name = 'Custody'")
 		frappe.reload_doc("custody", "workspace", "custody_management", force=True)
 	except Exception:
-		pass
+		frappe.log_error(
+			title="factory_customizations: sync custody workspace",
+			message=frappe.get_traceback(),
+		)
 

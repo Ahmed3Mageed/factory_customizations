@@ -459,6 +459,10 @@ class CustodySettlement(AccountsController):
 		try:
 			return _get_ref_outstanding(reference_doctype, reference_name)
 		except Exception:
+			frappe.log_error(
+				title="Custody Settlement get_reference_outstanding",
+				message=frappe.get_traceback(),
+			)
 			return None
 
 
